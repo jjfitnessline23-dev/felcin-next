@@ -18,6 +18,19 @@ export async function GET(req: NextRequest) {
 
   const { uid, badgeId, badgeLabel } = session.metadata ?? {};
   if (uid && uid !== callerUid) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+
+  // Tag the Stripe customer with the app id. Subscription *invoice* charges do
+  // NOT inherit the subscription's metadata, so the only app signal that rides
+  // every charge (first payment + monthly renewals) is the customer — which the
+  // cross-app revenue dashboard (Command Center) reads to attribute this money
+  // to Felcin. Best-effort: never block badge activation on it.
+  const badgeCustomerId = typeof session.customer === "string" ? session.customer : session.customer?.id;
+  if (badgeCustomerId) {
+    try {
+      await stripe.customers.update(badgeCustomerId, { metadata: { app: "felcin", uid: uid ?? "", kind: "badge" } });
+    } catch { /* tagging is non-critical */ }
+  }
+
   const app = getAdminApp();
   if (app && uid && badgeId) {
     const db = app.firestore();

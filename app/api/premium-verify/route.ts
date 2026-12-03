@@ -19,6 +19,17 @@ export async function GET(req: NextRequest) {
   const { uid, plan } = session.metadata ?? {};
   if (uid !== callerUid) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
+  // Tag the Stripe customer with the app id so cross-app revenue attribution
+  // (Command Center) can credit renewals to Felcin — subscription invoice
+  // charges don't inherit the subscription metadata, but they carry the
+  // customer. Best-effort: never block the Premium grant on it.
+  const premiumCustomerId = typeof session.customer === "string" ? session.customer : session.customer?.id;
+  if (premiumCustomerId) {
+    try {
+      await stripe.customers.update(premiumCustomerId, { metadata: { app: "felcin", uid: uid ?? "", kind: "premium" } });
+    } catch { /* tagging is non-critical */ }
+  }
+
   const app = getAdminApp();
   if (app && uid) {
     const db = app.firestore();

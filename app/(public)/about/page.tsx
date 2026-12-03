@@ -36,7 +36,7 @@ export default function AboutPage() {
 
       <footer style={{ padding: "22px 20px 40px", textAlign: "center", borderTop: "1px solid rgba(255,255,255,0.06)" }}>
         <div style={{ display: "flex", gap: 16, justifyContent: "center", flexWrap: "wrap", marginBottom: 12 }}>
-          {[["/", "Home"], ["/explore", "Explore"], ["/pricing", "Pricing"], ["/help", "Help"], ["/terms", "Terms"], ["/privacy", "Privacy"]].map(([h, l]) => (
+          {[["/", "Home"], ["/explore", "Explore"], ["/guides", "Guides"], ["/pricing", "Pricing"], ["/help", "Help"], ["/terms", "Terms"], ["/privacy", "Privacy"]].map(([h, l]) => (
             <Link key={h} href={h} style={{ color: "#555", fontSize: 12.5, fontWeight: 600, textDecoration: "none" }}>{l}</Link>
           ))}
         </div>

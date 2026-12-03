@@ -509,10 +509,15 @@ service cloud.firestore {
     // ── Analytics ──
     match /analytics/{docId} {
       allow read: if isAdmin();
-      // Aggregate counters (pageViews, activeUsers) + session docs (uid, date)
+      // Aggregate counters (pageViews, activeUsers) + session docs (uid, date).
+      // 'visits' is written server-side (/api/track-view, Admin SDK) onto the SAME
+      // daily-<date>/totals docs; with merge:true the client pageViews/activeUsers write
+      // yields a doc whose keys include 'visits', so it MUST be in this allow-list or the
+      // client write is denied + silently swallowed (this froze pageViews when website-visit
+      // tracking launched — admin Analytics read 0 while all-time stayed stale).
       allow create, update: if isAuth()
         && request.resource.data.keys().hasOnly([
-             'pageViews', 'activeUsers', 'uid', 'date'
+             'pageViews', 'activeUsers', 'uid', 'date', 'visits'
            ]);
       allow delete: if isAdmin();
     }

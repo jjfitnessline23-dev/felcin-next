@@ -35,6 +35,7 @@ const moreLinks = [
   { href: "/stories", icon: "auto_stories", label: "Stories" },
   { href: "/schedule", icon: "calendar_month", label: "Schedule" },
   { href: "/workouts", icon: "fitness_center", label: "Workout Log" },
+  { href: "/guides", icon: "menu_book", label: "Fitness Guides" },
 ];
 
 export default function Sidebar() {

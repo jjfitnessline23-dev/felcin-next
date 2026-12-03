@@ -1,5 +1,6 @@
 import { MetadataRoute } from "next";
 import { listPublicProfileUids } from "@/lib/publicProfile";
+import { GUIDES } from "@/lib/guides";
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const base = "https://www.felcin.com";
@@ -58,6 +59,14 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     { url: `${base}/about`, lastModified: now, changeFrequency: "monthly", priority: 0.7 },
     { url: `${base}/explore`, lastModified: now, changeFrequency: "daily", priority: 0.8 },
     { url: `${base}/reels`, lastModified: now, changeFrequency: "daily", priority: 0.7 },
+    // Organic-SEO content hub + articles (see lib/guides.ts)
+    { url: `${base}/guides`, lastModified: now, changeFrequency: "weekly", priority: 0.7 },
+    ...GUIDES.map((g) => ({
+      url: `${base}/guides/${g.slug}`,
+      lastModified: new Date(g.updated),
+      changeFrequency: "monthly" as const,
+      priority: 0.6,
+    })),
     ...profileEntries,
   ];
 }

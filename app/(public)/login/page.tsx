@@ -113,7 +113,7 @@ export default function LoginPage() {
       const msg = (err as { message?: string }).message || "Something went wrong";
       setError(
         code === "auth/invalid-credential" || code === "auth/user-not-found" || code === "auth/wrong-password"
-          ? "Email or password is incorrect."
+          ? "Email or password is incorrect. If you signed up with Google or Apple, use that button below instead - or tap 'Forgot password?' to set a password."
           : code === "auth/email-already-in-use"
           ? "An account with this email already exists."
           : code === "auth/weak-password"

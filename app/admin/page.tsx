@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { deriveNameFromEmail } from "@/lib/nameUtils";
 import { useRouter } from "next/navigation";
 import {
@@ -266,6 +266,12 @@ export default function AdminPortalPage() {
   const [togglingIosBuy, setTogglingIosBuy] = useState(false);
   const [followBackfillRunning, setFollowBackfillRunning] = useState(false);
   const [followBackfillMsg, setFollowBackfillMsg] = useState<string | null>(null);
+  const [workoutCleanRunning, setWorkoutCleanRunning] = useState(false);
+  const [workoutCleanMsg, setWorkoutCleanMsg] = useState<string | null>(null);
+  const [workoutApplyArmed, setWorkoutApplyArmed] = useState(false);
+  const [testAcctRunning, setTestAcctRunning] = useState(false);
+  const [testAcctMsg, setTestAcctMsg] = useState<string | null>(null);
+  const [testAcctArmed, setTestAcctArmed] = useState(false);
   const [forceHalloween, setForceHalloween] = useState<boolean | null>(null);
   const [togglingHalloween, setTogglingHalloween] = useState(false);
   const [forceChristmas, setForceChristmas] = useState<boolean | null>(null);
@@ -284,6 +290,12 @@ export default function AdminPortalPage() {
     month: { revenue: number; count: number };
     balance: { available: number; pending: number };
     recent: { id: string; amount: number; status: string; description: string | null; created: number }[];
+    subscriptions?: {
+      premium: { count: number; mrr: number };
+      badge: { count: number; mrr: number; byTier: Record<string, number> };
+      totalMrr: number;
+      hasMore: boolean;
+    };
   } | null>(null);
   const [loadingStats, setLoadingStats] = useState(false);
   const [loadingWorkouts, setLoadingWorkouts] = useState(false);
@@ -327,9 +339,13 @@ export default function AdminPortalPage() {
         (err) => setLoadError(`ghostWorkouts: ${err.message}`)),
     ];
 
-    // Load feature flags
-    getDoc(doc(db, "config", "features"))
-      .then((snap) => {
+    // Load feature flags LIVE. A one-time read went stale whenever the config changed in
+    // another tab/session; because each toggle computes !currentValue, a tap from a stale
+    // tab wrote the WRONG next value — which is how the Christmas flag could flip back ON
+    // after being turned off. A live subscription keeps the toggle state accurate so every
+    // tap writes the correct value (and reflects changes made elsewhere immediately).
+    unsubs.push(onSnapshot(doc(db, "config", "features"),
+      (snap) => {
         const data = snap.exists() ? snap.data() : {};
         setBadgesEnabled(data.badgesEnabled ?? true);
         setBoostEnabled(data.boostEnabled ?? true);
@@ -339,8 +355,8 @@ export default function AdminPortalPage() {
         setIosBuyEnabled(data.iosPurchasesEnabled ?? true);
         setForceHalloween(data.forceHalloween ?? false);
         setForceChristmas(data.forceChristmas ?? false);
-      })
-      .catch(() => { setBadgesEnabled(true); setBoostEnabled(true); setAdsEnabled(true); setAdvertiseEnabled(true); setAiStudioEnabled(false); setForceHalloween(false); setForceChristmas(false); });
+      },
+      () => { setBadgesEnabled(true); setBoostEnabled(true); setAdsEnabled(true); setAdvertiseEnabled(true); setAiStudioEnabled(false); setForceHalloween(false); setForceChristmas(false); }));
 
     // Load analytics
     const today = new Date().toISOString().split("T")[0];
@@ -398,9 +414,9 @@ export default function AdminPortalPage() {
 
   // Auto-load workouts once admin is confirmed
   useEffect(() => {
-    // Lazy: only load the heavy workoutLogs collection-group query when the tab is open,
-    // so the admin panel doesn't freeze on open loading hundreds of docs up front.
-    if (tab !== "workouts" || workoutsLoaded || loadingWorkouts) return;
+    // Load the workoutLogs collection-group when the Workouts tab OR the Overview is
+    // open, so the Overview "Workout Logs" card shows the real count instead of "—".
+    if ((tab !== "workouts" && tab !== "overview") || workoutsLoaded || loadingWorkouts) return;
     if (!user || !OWNER_UIDS.includes(user.uid)) return;
     loadWorkouts();
   }, [tab, !!user, workoutsLoaded]); // eslint-disable-line
@@ -429,9 +445,9 @@ export default function AdminPortalPage() {
   };
 
   useEffect(() => {
-    // Lazy: only load the heavy runningRoutes collection-group (500 docs WITH GPS
-    // coordinate arrays) when the Runs tab is open — this was freezing the whole panel.
-    if (tab !== "runs" || runsLoaded || loadingRuns) return;
+    // Load the runningRoutes collection-group when the Runs tab OR the Overview is
+    // open, so the Overview "Total Runs" card shows the real count instead of "—".
+    if ((tab !== "runs" && tab !== "overview") || runsLoaded || loadingRuns) return;
     if (!user || !OWNER_UIDS.includes(user.uid)) return;
     loadRuns();
   }, [tab, !!user, runsLoaded]); // eslint-disable-line
@@ -512,20 +528,41 @@ export default function AdminPortalPage() {
 
   const handleSignOut = () => signOut(auth).catch(() => {});
 
+  // Two-tap confirm that works everywhere — window.confirm is auto-dismissed by automated /
+  // review browsers, which makes a confirm-gated action silently no-op. First tap for an id
+  // arms it + shows a toast; a second tap for the same id within 5s proceeds.
+  const confirmRef = useRef<{ id: string; t: number } | null>(null);
+  const [confirmToast, setConfirmToast] = useState<string | null>(null);
+  const twoTapConfirm = (id: string, msg: string): boolean => {
+    const now = Date.now();
+    const prev = confirmRef.current;
+    if (prev && prev.id === id && now - prev.t < 5000) {
+      confirmRef.current = null;
+      setConfirmToast(null);
+      return true;
+    }
+    confirmRef.current = { id, t: now };
+    setConfirmToast(`${msg} Click again to confirm.`);
+    window.setTimeout(() => {
+      if (confirmRef.current?.id === id) { confirmRef.current = null; setConfirmToast(null); }
+    }, 5000);
+    return false;
+  };
+
   const deletePost = async (id: string) => {
-    if (!confirm("Delete this post?")) return;
+    if (!twoTapConfirm("del-post-" + id, "Delete this post?")) return;
     await deleteDoc(doc(db, "posts", id)).catch(() => {});
     setPosts((p) => p.filter((x) => x.id !== id));
   };
 
   const deleteReel = async (id: string) => {
-    if (!confirm("Delete this reel?")) return;
+    if (!twoTapConfirm("del-reel-" + id, "Delete this reel?")) return;
     await deleteDoc(doc(db, "reels", id)).catch(() => {});
     setReels((r) => r.filter((x) => x.id !== id));
   };
 
   const deleteUser = async (id: string, name: string) => {
-    if (!confirm(`Delete user "${name}"? This removes their profile, posts, reels, and follow connections.`)) return;
+    if (!twoTapConfirm("del-user-" + id, `Delete user "${name}"? This removes their profile, posts, reels, and follow connections.`)) return;
     const prev = users;
     setUsers((u) => u.filter((x) => x.id !== id)); // optimistic
     // Server-side cascade (Admin SDK): removes authored content, reciprocal follow edges +
@@ -547,7 +584,7 @@ export default function AdminPortalPage() {
 
   const toggleBan = async (id: string, currentlyBanned: boolean) => {
     const action = currentlyBanned ? "Unban" : "Ban";
-    if (!confirm(`${action} this user?`)) return;
+    if (!twoTapConfirm("ban-" + id, `${action} this user?`)) return;
     const next = !currentlyBanned;
     setUsers((u) => u.map((x) => x.id === id ? { ...x, banned: next } : x)); // optimistic
     // Must go server-side: rules only let a user update their OWN doc, so a client-side
@@ -609,6 +646,85 @@ export default function AdminPortalPage() {
     }
     setFollowBackfillRunning(false);
   };
+
+  // Clean up existing workoutLogs data (admin item 8). apply=false → dry run (no writes);
+  // apply=true → write the fixes. Confirmation is an in-page two-tap arm (handled by the
+  // Apply button below) — NOT window.confirm, which automated/review browsers auto-dismiss,
+  // which made this silently no-op (never set a loading state).
+  const runWorkoutClean = async (apply: boolean) => {
+    if (workoutCleanRunning) return;
+    setWorkoutCleanRunning(true);
+    setWorkoutCleanMsg(null);
+    try {
+      const token = await auth.currentUser?.getIdToken(true);
+      const res = await fetch("/api/admin/backfill-workout-data", {
+        method: "POST",
+        headers: { authorization: `Bearer ${token ?? ""}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ apply }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (res.ok && d.ok) {
+        const flagged = (d.flaggedImplausible?.length ?? 0);
+        setWorkoutCleanMsg(`✅ ${d.mode} — scanned ${d.logsScanned}, ${d.logsChanged} logs ${apply ? "fixed" : "would change"} (${d.nameFixes} name fixes, ${d.weightClamps} weight + ${d.repClamps} rep clamps)${flagged ? ` · ${flagged} implausible weight${flagged === 1 ? "" : "s"} >300kg flagged for manual review` : ""}.`);
+      } else {
+        setWorkoutCleanMsg(d.error || `Failed (HTTP ${res.status})`);
+      }
+    } catch (e: any) {
+      setWorkoutCleanMsg(e?.message || "Failed — try again");
+    }
+    setWorkoutCleanRunning(false);
+  };
+
+  // Apply button: first tap arms (in-page confirm), second tap actually writes. No native
+  // dialog, so it can't be auto-dismissed by a review browser.
+  const applyWorkoutClean = () => {
+    if (workoutCleanRunning) return;
+    if (!workoutApplyArmed) {
+      setWorkoutApplyArmed(true);
+      setWorkoutCleanMsg("⚠️ Tap “Confirm apply” once more to write the fixes to all workout logs.");
+      return;
+    }
+    setWorkoutApplyArmed(false);
+    runWorkoutClean(true);
+  };
+  const dryRunWorkoutClean = () => { setWorkoutApplyArmed(false); runWorkoutClean(false); };
+
+  // Remove the 6 flagged test accounts (admin item 5). apply=false → dry run (lists only).
+  const runRemoveTestAccounts = async (apply: boolean) => {
+    if (testAcctRunning) return;
+    setTestAcctRunning(true);
+    setTestAcctMsg(null);
+    try {
+      const token = await auth.currentUser?.getIdToken(true);
+      const res = await fetch("/api/admin/remove-test-accounts", {
+        method: "POST",
+        headers: { authorization: `Bearer ${token ?? ""}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ apply }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (res.ok && d.ok) {
+        const names = (d.accounts ?? []).map((a: any) => a.name).join(", ") || "none";
+        const nf = d.notFound?.length ? ` · not found: ${d.notFound.join(", ")}` : "";
+        setTestAcctMsg(`✅ ${d.mode} — ${d.matched} matched (${names})${apply ? " deleted" : " would be removed"}${nf}.`);
+        if (apply) { setUsers((u) => u.filter((x) => !(d.accounts ?? []).some((a: any) => a.uid === x.id))); setTestAcctArmed(false); }
+      } else {
+        setTestAcctMsg(d.error || `Failed (HTTP ${res.status})`);
+      }
+    } catch (e: any) {
+      setTestAcctMsg(e?.message || "Failed — try again");
+    }
+    setTestAcctRunning(false);
+  };
+  const applyRemoveTestAccounts = () => {
+    if (testAcctRunning) return;
+    if (!testAcctArmed) {
+      setTestAcctArmed(true);
+      setTestAcctMsg("⚠️ Tap “Confirm remove” once more to permanently delete the matched test accounts.");
+      return;
+    }
+    runRemoveTestAccounts(true);
+  };
+  const dryRunRemoveTestAccounts = () => { setTestAcctArmed(false); runRemoveTestAccounts(false); };
   // Mutually exclusive seasonal themes: turning one on turns the other off.
   const toggleHalloween = () => {
     if (!forceHalloween && forceChristmas) doToggle("forceChristmas", true, setTogglingChristmas, setForceChristmas);
@@ -622,7 +738,7 @@ export default function AdminPortalPage() {
   const pendingReports = reports.filter((r) => r.status !== "reviewed");
 
   const deleteGhost = async (id: string) => {
-    if (!confirm("Delete this ghost workout?")) return;
+    if (!twoTapConfirm("del-ghost-" + id, "Delete this ghost workout?")) return;
     await deleteDoc(doc(db, "ghostWorkouts", id)).catch(() => {});
     setGhosts((g) => g.filter((x) => x.id !== id));
   };
@@ -747,6 +863,13 @@ export default function AdminPortalPage() {
   // ── Admin dashboard ──
   return (
     <div style={{ background: "#090909", minHeight: "100dvh" }}>
+      {/* Two-tap confirm toast (replaces window.confirm, which review browsers auto-dismiss). */}
+      {confirmToast && (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[100] px-4 py-2.5 rounded-xl text-sm font-semibold text-center max-w-[92vw]"
+          style={{ background: "rgba(226,163,59,0.97)", color: "#0a0a0a", border: "1px solid #e2a33b", boxShadow: "0 8px 24px rgba(0,0,0,0.4)" }}>
+          {confirmToast}
+        </div>
+      )}
       <div className="max-w-2xl mx-auto px-4 py-6" style={{ paddingTop: "max(24px, env(safe-area-inset-top, 24px) + 16px)" }}>
 
         {/* Header */}
@@ -1337,7 +1460,7 @@ export default function AdminPortalPage() {
                 <div className="grid grid-cols-3 gap-2">
                   {[
                     { label: "Total runs", value: runRoutes.length, color: "var(--fx-accent)" },
-                    { label: "Total km", value: totalKm.toFixed(1), color: "#60a5fa" },
+                    { label: "Total km", value: totalKm.toFixed(2), color: "#60a5fa" },
                     { label: "Runners", value: uniqueRunners, color: "#a78bfa" },
                     { label: "PRs set", value: prs, color: "#fbbf24" },
                     { label: "Avg km", value: (totalKm / runRoutes.length).toFixed(2), color: "#34d399" },
@@ -1739,6 +1862,78 @@ export default function AdminPortalPage() {
               <p className="text-xs px-1" style={{ color: followBackfillMsg.startsWith("✅") ? "#34d399" : "#f87171" }}>{followBackfillMsg}</p>
             )}
 
+            {/* ── Clean up workout-log data (item 8): typo fixes + weight/rep clamps ── */}
+            <div className="flex items-center gap-4 p-5 rounded-2xl mt-3"
+              style={{ background: "#131313", border: "1px solid rgba(52,211,153,0.18)" }}>
+              <div className="w-11 h-11 rounded-xl flex items-center justify-center shrink-0"
+                style={{ background: "rgba(52,211,153,0.12)", border: "1px solid rgba(52,211,153,0.25)" }}>
+                <span className="material-symbols-outlined" style={{ fontSize: 22, color: "#34d399", fontVariationSettings: "'FILL' 1" }}>cleaning_services</span>
+              </div>
+              <div className="flex-1 min-w-0">
+                <p className="text-sm font-semibold" style={{ color: "#f2f2f2" }}>Clean up workout data</p>
+                <p className="text-xs mt-0.5" style={{ color: "#555" }}>
+                  Fixes name typos (Soulder→Shoulder, Dumbell→Dumbbell) and clamps impossible weights/reps. Dry run first — it only reports. Then Apply to write.
+                </p>
+              </div>
+              <div className="flex flex-col gap-1.5 shrink-0">
+                <button
+                  onClick={dryRunWorkoutClean}
+                  disabled={workoutCleanRunning}
+                  className="px-4 py-2 rounded-xl text-xs font-bold border-none cursor-pointer flex items-center gap-1.5"
+                  style={{ background: "rgba(52,211,153,0.15)", color: workoutCleanRunning ? "#555" : "#34d399", border: "1px solid rgba(52,211,153,0.2)" }}>
+                  <span className="material-symbols-outlined" style={{ fontSize: 15 }}>{workoutCleanRunning ? "hourglass_empty" : "search"}</span>
+                  {workoutCleanRunning ? "…" : "Dry run"}
+                </button>
+                <button
+                  onClick={applyWorkoutClean}
+                  disabled={workoutCleanRunning}
+                  className="px-4 py-2 rounded-xl text-xs font-bold border-none cursor-pointer flex items-center gap-1.5 whitespace-nowrap"
+                  style={{ background: workoutApplyArmed ? "#e2a33b" : "rgba(52,211,153,0.25)", color: workoutApplyArmed ? "#0a0a0a" : workoutCleanRunning ? "#555" : "#34d399", border: `1px solid ${workoutApplyArmed ? "#e2a33b" : "rgba(52,211,153,0.3)"}` }}>
+                  <span className="material-symbols-outlined" style={{ fontSize: 15 }}>{workoutApplyArmed ? "warning" : "check"}</span>
+                  {workoutApplyArmed ? "Confirm apply" : "Apply"}
+                </button>
+              </div>
+            </div>
+            {workoutCleanMsg && (
+              <p className="text-xs px-1" style={{ color: workoutCleanMsg.startsWith("✅") ? "#34d399" : "#f87171" }}>{workoutCleanMsg}</p>
+            )}
+
+            {/* ── Remove flagged test accounts (item 5): Prueba 1, Probe…, Logintest, Demo User, Paymnl Test, r/RedditStories ── */}
+            <div className="flex items-center gap-4 p-5 rounded-2xl mt-3"
+              style={{ background: "#131313", border: "1px solid rgba(248,113,113,0.18)" }}>
+              <div className="w-11 h-11 rounded-xl flex items-center justify-center shrink-0"
+                style={{ background: "rgba(248,113,113,0.12)", border: "1px solid rgba(248,113,113,0.25)" }}>
+                <span className="material-symbols-outlined" style={{ fontSize: 22, color: "#f87171", fontVariationSettings: "'FILL' 1" }}>person_remove</span>
+              </div>
+              <div className="flex-1 min-w-0">
+                <p className="text-sm font-semibold" style={{ color: "#f2f2f2" }}>Remove test accounts</p>
+                <p className="text-xs mt-0.5" style={{ color: "#555" }}>
+                  Deletes the 6 flagged demo accounts (Prueba 1, Probe…, Logintest, Demo User, Paymnl Test, r/RedditStories). Owners + Applereview + Apple are protected. Dry run lists them first.
+                </p>
+              </div>
+              <div className="flex flex-col gap-1.5 shrink-0">
+                <button
+                  onClick={dryRunRemoveTestAccounts}
+                  disabled={testAcctRunning}
+                  className="px-4 py-2 rounded-xl text-xs font-bold border-none cursor-pointer flex items-center gap-1.5"
+                  style={{ background: "rgba(248,113,113,0.12)", color: testAcctRunning ? "#555" : "#f87171", border: "1px solid rgba(248,113,113,0.2)" }}>
+                  <span className="material-symbols-outlined" style={{ fontSize: 15 }}>{testAcctRunning ? "hourglass_empty" : "search"}</span>
+                  {testAcctRunning ? "…" : "Dry run"}
+                </button>
+                <button
+                  onClick={applyRemoveTestAccounts}
+                  disabled={testAcctRunning}
+                  className="px-4 py-2 rounded-xl text-xs font-bold border-none cursor-pointer flex items-center gap-1.5 whitespace-nowrap"
+                  style={{ background: testAcctArmed ? "#e2a33b" : "rgba(248,113,113,0.22)", color: testAcctArmed ? "#0a0a0a" : testAcctRunning ? "#555" : "#f87171", border: `1px solid ${testAcctArmed ? "#e2a33b" : "rgba(248,113,113,0.3)"}` }}>
+                  <span className="material-symbols-outlined" style={{ fontSize: 15 }}>{testAcctArmed ? "warning" : "person_remove"}</span>
+                  {testAcctArmed ? "Confirm remove" : "Remove"}
+                </button>
+              </div>
+            </div>
+            {testAcctMsg && (
+              <p className="text-xs px-1" style={{ color: testAcctMsg.startsWith("✅") ? "#34d399" : "#f87171" }}>{testAcctMsg}</p>
+            )}
+
             {/* ── Set your display name (applies everywhere: posts, comments, podcasts) ── */}
             <p className="text-xs mt-4 mb-1" style={{ color: "#444" }}>Identity</p>
             <div className="p-5 rounded-2xl" style={{ background: "#131313", border: "1px solid rgba(124,58,237,0.2)" }}>
@@ -1811,6 +2006,42 @@ export default function AdminPortalPage() {
                     </div>
                   </div>
                 </div>
+
+                {/* Active recurring subscriptions — Premium + creator badges (item 7). */}
+                {stripeStats.subscriptions && (
+                  <div className="p-4 rounded-xl" style={{ background: "#131313", border: "1px solid rgba(255,255,255,0.07)" }}>
+                    <div className="flex items-center justify-between mb-3">
+                      <p className="text-[10px] font-bold tracking-widest" style={{ color: "#444" }}>ACTIVE SUBSCRIPTIONS</p>
+                      <p className="text-[10px] font-bold" style={{ color: "#fbbf24" }}>${(stripeStats.subscriptions.totalMrr / 100).toFixed(2)}/mo MRR</p>
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="text-center p-2 rounded-lg" style={{ background: "#0d0d0d" }}>
+                        <p className="text-lg font-bold" style={{ color: "#fbbf24" }}>{stripeStats.subscriptions.premium.count}</p>
+                        <p className="text-[10px] mt-0.5" style={{ color: "#555" }}>Premium</p>
+                        <p className="text-[10px]" style={{ color: "#444" }}>${(stripeStats.subscriptions.premium.mrr / 100).toFixed(2)}/mo</p>
+                      </div>
+                      <div className="text-center p-2 rounded-lg" style={{ background: "#0d0d0d" }}>
+                        <p className="text-lg font-bold" style={{ color: "#a78bfa" }}>{stripeStats.subscriptions.badge.count}</p>
+                        <p className="text-[10px] mt-0.5" style={{ color: "#555" }}>Badges</p>
+                        <p className="text-[10px]" style={{ color: "#444" }}>${(stripeStats.subscriptions.badge.mrr / 100).toFixed(2)}/mo</p>
+                      </div>
+                    </div>
+                    {Object.keys(stripeStats.subscriptions.badge.byTier).length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 mt-3 pt-3" style={{ borderTop: "1px solid rgba(255,255,255,0.06)" }}>
+                        {Object.entries(stripeStats.subscriptions.badge.byTier)
+                          .sort((a, b) => b[1] - a[1])
+                          .map(([label, n]) => (
+                            <span key={label} className="text-[10px] px-2 py-0.5 rounded-full" style={{ background: "rgba(167,139,250,0.12)", color: "#a78bfa", border: "1px solid rgba(167,139,250,0.2)" }}>
+                              {label} ×{n}
+                            </span>
+                          ))}
+                      </div>
+                    )}
+                    {stripeStats.subscriptions.hasMore && (
+                      <p className="text-[10px] mt-2" style={{ color: "#f87171" }}>100+ active subs — counts shown are the first 100 only.</p>
+                    )}
+                  </div>
+                )}
 
                 {stripeStats.recent.length > 0 && (
                   <div className="p-4 rounded-xl" style={{ background: "#131313", border: "1px solid rgba(255,255,255,0.07)" }}>

@@ -148,6 +148,7 @@ export default function MarketingHome() {
         <div style={{ display: "flex", gap: 16, justifyContent: "center", flexWrap: "wrap", marginBottom: 12 }}>
           {[
             { href: "/about", label: "About" },
+            { href: "/guides", label: "Guides" },
             { href: "/pricing", label: "Pricing" },
             { href: "/help", label: "Help" },
             { href: "/terms", label: "Terms" },

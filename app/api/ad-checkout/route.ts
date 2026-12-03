@@ -58,6 +58,10 @@ export async function POST(req: NextRequest) {
       days: String(tierData.days),
       amountPaid: String(tierData.price),
     },
+    // Also tag the PaymentIntent/Charge (session metadata doesn't reach the charge),
+    // so the admin revenue dashboard can tell Felcin charges apart from Drivoagent's
+    // on the shared Stripe account.
+    payment_intent_data: { metadata: { app: "felcin", uid, tier } },
   });
 
   return NextResponse.json({ url: session.url });

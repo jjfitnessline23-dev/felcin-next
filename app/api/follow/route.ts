@@ -40,24 +40,35 @@ export async function POST(req: NextRequest) {
   const followingRef = db.doc(`users/${callerUid}/following/${targetUid}`);
   const targetRef    = db.doc(`users/${targetUid}`);
   const callerRef    = db.doc(`users/${callerUid}`);
+  // The profile UI displays users/{uid}/public/profile, so the counts must be kept in sync
+  // there too — but only when that mirror already exists (never create a partial profile
+  // that would shadow a root-only user's name/photo).
+  const targetPubRef = db.doc(`users/${targetUid}/public/profile`);
+  const callerPubRef = db.doc(`users/${callerUid}/public/profile`);
   const now = admin.firestore.FieldValue.serverTimestamp();
   const inc = (n: number) => admin.firestore.FieldValue.increment(n);
 
   const changed = await db.runTransaction(async (tx) => {
-    const exists = (await tx.get(followerRef)).exists;
+    // All reads before any writes (Firestore transaction rule).
+    const [followerSnap, targetPubSnap, callerPubSnap] = await Promise.all([
+      tx.get(followerRef), tx.get(targetPubRef), tx.get(callerPubRef),
+    ]);
+    const exists = followerSnap.exists;
+    const delta = action === "follow" ? 1 : -1;
+    if (action === "follow" && exists) return false;   // already following → no-op (idempotent)
+    if (action === "unfollow" && !exists) return false; // not following → no-op
+
     if (action === "follow") {
-      if (exists) return false; // already following → no-op (idempotent)
       tx.set(followerRef,  { followerId: callerUid, createdAt: now });
       tx.set(followingRef, { followingId: targetUid, createdAt: now });
-      tx.set(targetRef, { followersCount: inc(1) }, { merge: true });
-      tx.set(callerRef, { followingCount: inc(1) }, { merge: true });
     } else {
-      if (!exists) return false; // not following → no-op
       tx.delete(followerRef);
       tx.delete(followingRef);
-      tx.set(targetRef, { followersCount: inc(-1) }, { merge: true });
-      tx.set(callerRef, { followingCount: inc(-1) }, { merge: true });
     }
+    tx.set(targetRef, { followersCount: inc(delta) }, { merge: true });
+    tx.set(callerRef, { followingCount: inc(delta) }, { merge: true });
+    if (targetPubSnap.exists) tx.set(targetPubRef, { followersCount: inc(delta) }, { merge: true });
+    if (callerPubSnap.exists) tx.set(callerPubRef, { followingCount: inc(delta) }, { merge: true });
     return true;
   });
 

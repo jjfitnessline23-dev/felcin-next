@@ -45,6 +45,10 @@ export async function POST(req: NextRequest) {
     success_url: `https://felcin.com/?boost_session_id={CHECKOUT_SESSION_ID}`,
     cancel_url: `https://felcin.com/`,
     metadata: { app: "felcin", postId, tier, uid, reach: String(tierData.reach), days: String(tierData.days) },
+    // Also tag the PaymentIntent/Charge (session metadata doesn't reach the charge),
+    // so the admin revenue dashboard can distinguish Felcin from Drivoagent on the
+    // shared Stripe account.
+    payment_intent_data: { metadata: { app: "felcin", postId, tier, uid } },
   });
 
   return NextResponse.json({ url: session.url });

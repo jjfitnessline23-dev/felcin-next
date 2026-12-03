@@ -80,6 +80,24 @@ function fmtTimer(s: number) {
 function toDisplay(kg: number, useKg: boolean) { return useKg ? kg : Math.round(kg * KG_TO_LBS * 10) / 10; }
 function toKg(val: number, useKg: boolean) { return useKg ? val : Math.round((val / KG_TO_LBS) * 100) / 100; }
 
+// Sane entry limits — generous enough to never block a real lift (the heaviest human
+// lifts are ~500 kg), but they stop fat-finger typos (e.g. 3700 for 37) from storing
+// garbage like the "370 kg chest press" the admin review flagged. Weight is kept in kg.
+const MAX_WEIGHT_KG = 1000;      // ~2200 lb
+const MAX_REPS = 1000;
+const MAX_CARDIO_MINS = 1440;    // 24h
+const MAX_DISTANCE_KM = 2000;
+const MAX_CALORIES = 30000;
+const clampNum = (v: number, max: number, round = true) => {
+  const n = Number.isFinite(v) ? v : 0;
+  const c = Math.min(max, Math.max(0, n));
+  return round ? Math.round(c) : c;
+};
+const sanitizeSet = (s: { reps: number; weight: number }) => ({
+  reps: clampNum(s.reps, MAX_REPS),
+  weight: clampNum(s.weight, MAX_WEIGHT_KG, false),
+});
+
 export default function WorkoutsPage() {
   const { user } = useAuth();
   const [useKg, setUseKg] = useState(false); // default lbs to match screenshots
@@ -291,7 +309,8 @@ export default function WorkoutsPage() {
     mutate((s) => ({ ...s, exercises: s.exercises.map((e, i) => i !== ei ? e : { ...e, cardio: { durationMins: 0, ...(e.cardio || {}), [field]: value } }) }));
   }
   function setField(ei: number, si: number, field: "reps" | "weight", raw: number) {
-    const val = field === "weight" ? toKg(raw, useKg) : raw;
+    // Clamp on entry so implausible typos can't be saved (see MAX_* limits above).
+    const val = field === "weight" ? clampNum(toKg(raw, useKg), MAX_WEIGHT_KG, false) : clampNum(raw, MAX_REPS);
     mutate((s) => ({ ...s, exercises: s.exercises.map((e, i) => i !== ei ? e : { ...e, sets: e.sets.map((set, j) => j !== si ? set : { ...set, [field]: val }) }) }));
   }
   function adjustWeight(ei: number, si: number, delta: number) {
@@ -335,8 +354,12 @@ export default function WorkoutsPage() {
       if (named.length > 0) {
         const durationMins = Math.max(1, Math.round(elapsed / 60));
         const exercises = named.map((e) => e.type === "cardio"
-          ? { name: e.name, type: "cardio" as const, sets: [], cardio: e.cardio || { durationMins: 0 }, ...(e.equipment ? { equipment: e.equipment } : {}) }
-          : { name: e.name, sets: e.sets.map(({ reps, weight }) => ({ reps, weight })), ...(e.equipment ? { equipment: e.equipment } : {}) });
+          ? { name: e.name.trim().slice(0, 120), type: "cardio" as const, sets: [], cardio: {
+              durationMins: clampNum(e.cardio?.durationMins ?? 0, MAX_CARDIO_MINS),
+              ...(e.cardio?.distanceKm != null ? { distanceKm: clampNum(e.cardio.distanceKm, MAX_DISTANCE_KM, false) } : {}),
+              ...(e.cardio?.calories != null ? { calories: clampNum(e.cardio.calories, MAX_CALORIES) } : {}),
+            }, ...(e.equipment ? { equipment: e.equipment } : {}) }
+          : { name: e.name.trim().slice(0, 120), sets: e.sets.map(sanitizeSet), ...(e.equipment ? { equipment: e.equipment } : {}) });
         const ref = await addDoc(collection(db, "users", user.uid, "workoutLogs"), { exercises, notes: (session.notes || "").trim() || null, durationMins, date: serverTimestamp() });
         updateDoc(doc(db, "users", user.uid), { workoutCount: increment(1) }).catch(() => {});
         updateDoc(doc(db, "users", user.uid, "public", "profile"), { workoutCount: increment(1) }).catch(() => {});

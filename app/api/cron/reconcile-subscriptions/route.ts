@@ -44,6 +44,14 @@ async function reconcile(): Promise<{ body: Record<string, unknown>; status: num
     if (!subId) continue; // legacy one-time badge (no subscription) — leave it alone
     try {
       const sub = await stripe.subscriptions.retrieve(subId);
+      // Backfill: stamp the Stripe customer with the app id so the cross-app
+      // revenue dashboard (Command Center) attributes this subscription's
+      // invoice charges to Felcin — invoice charges do NOT inherit the
+      // subscription's metadata, but every charge carries the customer.
+      // Idempotent; safe to re-run daily. This also heals pre-existing
+      // untagged customers created before checkout-verify started tagging them.
+      const custId = typeof sub.customer === "string" ? sub.customer : sub.customer?.id;
+      if (custId) { try { await stripe.customers.update(custId, { metadata: { app: "felcin", uid: d.id, kind: "badge" } }); } catch { /* non-critical */ } }
       if (!ACTIVE.has(sub.status)) {
         await d.ref.set({ badge: admin.firestore.FieldValue.delete(), badgeLabel: admin.firestore.FieldValue.delete(), badgeActive: false }, { merge: true });
         await db.collection("users").doc(d.id).collection("public").doc("profile").set({ badge: admin.firestore.FieldValue.delete(), badgeLabel: admin.firestore.FieldValue.delete() }, { merge: true });
@@ -64,6 +72,9 @@ async function reconcile(): Promise<{ body: Record<string, unknown>; status: num
     if (!subId) continue; // legacy / manually-granted premium — leave it alone
     try {
       const sub = await stripe.subscriptions.retrieve(subId);
+      // Backfill the customer's app tag (see badge loop above for why).
+      const custId = typeof sub.customer === "string" ? sub.customer : sub.customer?.id;
+      if (custId) { try { await stripe.customers.update(custId, { metadata: { app: "felcin", uid: d.id, kind: "premium" } }); } catch { /* non-critical */ } }
       if (!ACTIVE.has(sub.status)) {
         await premiumRef.set({ active: false }, { merge: true });
         await d.ref.set({ premium: false }, { merge: true });

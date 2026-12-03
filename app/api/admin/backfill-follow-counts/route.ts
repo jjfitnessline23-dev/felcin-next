@@ -47,10 +47,16 @@ export async function POST(req: NextRequest) {
         db.collection(`users/${uid}/followers`).count().get(),
         db.collection(`users/${uid}/following`).count().get(),
       ]);
-      await db.doc(`users/${uid}`).set({
+      const counts = {
         followersCount: followers.data().count,
         followingCount: following.data().count,
-      }, { merge: true });
+      };
+      await db.doc(`users/${uid}`).set(counts, { merge: true });
+      // The profile UI reads users/{uid}/public/profile FIRST, so the root-doc counts above
+      // were invisible. Mirror them onto the public profile — but only if it already exists,
+      // so we never create a partial profile that would shadow a root-only user's name/photo.
+      const pubRef = db.doc(`users/${uid}/public/profile`);
+      if ((await pubRef.get()).exists) await pubRef.set(counts, { merge: true });
       updated++;
     } catch (e: unknown) {
       errors.push(`${uid}: ${(e as Error).message}`);

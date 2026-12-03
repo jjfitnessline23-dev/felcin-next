@@ -8,10 +8,15 @@ export const metadata: Metadata = {
 
 // Prices below mirror the live Stripe checkout amounts defined server-side
 // (subscribe/badge/premium checkout routes). Keep them in sync if those change.
+// All 8 tiers, same prices and order as the in-app /badges page — keep in sync.
 const BADGES = [
   { label: "Verified", price: "$2.99", emoji: "✅" },
   { label: "Creator", price: "$4.99", emoji: "🎨" },
+  { label: "Fitness Coach", price: "$9.99", emoji: "🏋️" },
   { label: "Pro Creator", price: "$12.99", emoji: "⭐" },
+  { label: "Athlete", price: "$14.99", emoji: "🏅" },
+  { label: "Star Creator", price: "$19.99", emoji: "🌟" },
+  { label: "Brand", price: "$29.99", emoji: "🏢" },
   { label: "Elite", price: "$49.99", emoji: "💎" },
 ];
 
@@ -68,7 +73,7 @@ export default function PricingPage() {
                 <li key={t} style={{ fontSize: 14, color: "#ddd", display: "flex", gap: 8 }}><span style={{ color: "#fbbf24" }}>✓</span>{t}</li>
               ))}
             </ul>
-            <Link href="/login" style={{ display: "block", textAlign: "center", marginTop: 18, padding: "12px 0", borderRadius: 12, background: "var(--fx-accent)", color: "#000", fontSize: 14, fontWeight: 800, textDecoration: "none" }}>Get Premium</Link>
+            <Link href="/settings" style={{ display: "block", textAlign: "center", marginTop: 18, padding: "12px 0", borderRadius: 12, background: "var(--fx-accent)", color: "#000", fontSize: 14, fontWeight: 800, textDecoration: "none" }}>Get Premium</Link>
           </Card>
         </div>
 
