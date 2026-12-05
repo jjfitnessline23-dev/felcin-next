@@ -325,6 +325,25 @@ input, textarea, select, button { font-family: inherit; }
   transition: border-color 0.15s;
 }
 .input-field:focus { border-color: rgba(255,255,255,0.25); }
+
+/* iOS Safari auto-zooms the page when a focused field's font-size is < 16px. Now that
+   pinch-zoom is allowed (no maximum-scale in the viewport), keep text fields at ≥16px
+   on touch devices. Desktop (fine pointer) keeps the original sizes. */
+@layer base {
+  @media (pointer: coarse) {
+    input, textarea, select { font-size: 16px; }
+  }
+}
+@media (pointer: coarse) {
+  .input-field,
+  input.text-xs, input.text-sm, textarea.text-xs, textarea.text-sm, select.text-xs, select.text-sm,
+  input[style*="font-size: 11px"], input[style*="font-size: 12px"], input[style*="font-size: 13px"],
+  input[style*="font-size: 14px"], input[style*="font-size: 15px"],
+  textarea[style*="font-size: 11px"], textarea[style*="font-size: 12px"], textarea[style*="font-size: 13px"],
+  textarea[style*="font-size: 14px"], textarea[style*="font-size: 15px"] {
+    font-size: 16px !important;
+  }
+}
 .input-field::placeholder { color: var(--muted); }
 
 /* Page transition fade-in — opacity only; transform would create a
