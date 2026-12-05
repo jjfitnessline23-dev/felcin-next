@@ -42,3 +42,6 @@ next-env.d.ts
 
 .vercel
 .env*
+
+# Firebase functions deps
+/functions/node_modules
