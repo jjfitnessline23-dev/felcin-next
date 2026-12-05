@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useRef } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
-import { collection, query, where, onSnapshot, addDoc, serverTimestamp, doc, getDoc, setDoc, updateDoc } from "@/lib/db";
+import { collection, query, where, orderBy, limit, startAfter, getDocs, onSnapshot, addDoc, serverTimestamp, doc, getDoc, setDoc, updateDoc, type QueryDocumentSnapshot } from "@/lib/db";
 import { db, storage } from "@/lib/firebase";
 import { ref as storageRef, uploadBytes, getDownloadURL } from "firebase/storage";
 import { useAuth } from "@/lib/auth";
@@ -11,6 +11,8 @@ import { assertMediaClean, NudityBlockedError } from "@/lib/moderateMedia";
 
 interface Chat { id: string; participants: string[]; lastMessage?: string; lastAt?: { seconds: number }; lastSender?: string; lastRead?: Record<string, { seconds: number }>; otherName?: string; otherPhoto?: string; }
 interface Msg { id: string; senderId: string; text?: string; type?: "text" | "image" | "audio"; imageUrl?: string; audioUrl?: string; createdAt?: { seconds: number }; }
+
+const MSG_PAGE = 50;
 
 function chatId(a: string, b: string) { return [a, b].sort().join("_"); }
 
@@ -43,6 +45,12 @@ export default function PrivateChatsPage() {
   }, [user, withUid, activeChat]);
 
   const [messages, setMessages] = useState<Msg[]>([]);
+  const [olderMsgs, setOlderMsgs] = useState<Msg[]>([]);
+  const [hasOlder, setHasOlder] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const oldestCursorRef = useRef<{ snap: QueryDocumentSnapshot; seconds: number } | null>(null);
+  const fetchedOlderRef = useRef(false);
+  const activeChatRef = useRef<string | null>(null);
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -105,24 +113,36 @@ export default function PrivateChatsPage() {
     return () => { cancelled = true; };
   }, [activeChat, user]);
 
-  // Chat list
+  // Chat list — newest 50 conversations. Profiles are cached per uid so a new message
+  // in one chat doesn't re-fetch every other participant's profile.
+  const profileCacheRef = useRef(new Map<string, { name: string; photo: string }>());
   useEffect(() => {
     if (!user) return;
-    const q = query(collection(db, "chats"), where("participants", "array-contains", user.uid));
-    return onSnapshot(q, async (snap) => {
-      const cs: Chat[] = await Promise.all(snap.docs.map(async (d) => {
-        const data = d.data() as Chat;
-        const otherId = data.participants.find((p) => p !== user.uid) || "";
-        try {
-          const pub = await getDoc(doc(db, "users", otherId, "public", "profile"));
-          if (pub.exists()) { const pd = pub.data(); return { ...data, id: d.id, otherName: pd.displayName || pd.username || "User", otherPhoto: pd.photoURL || "" }; }
-          const root = await getDoc(doc(db, "users", otherId));
-          if (root.exists()) { const pd = root.data(); return { ...data, id: d.id, otherName: pd.displayName || pd.username || "User", otherPhoto: pd.photoURL || "" }; }
-        } catch {}
-        return { ...data, id: d.id };
-      }));
+    let seq = 0;
+    let cancelled = false;
+    const cache = profileCacheRef.current;
+    const loadProfile = async (uid: string) => {
+      if (!uid || cache.has(uid)) return;
+      try {
+        const pub = await getDoc(doc(db, "users", uid, "public", "profile"));
+        if (pub.exists()) { const pd = pub.data(); cache.set(uid, { name: pd.displayName || pd.username || "User", photo: pd.photoURL || "" }); return; }
+        const root = await getDoc(doc(db, "users", uid));
+        if (root.exists()) { const pd = root.data(); cache.set(uid, { name: pd.displayName || pd.username || "User", photo: pd.photoURL || "" }); }
+      } catch {}
+    };
+    const q = query(collection(db, "chats"), where("participants", "array-contains", user.uid), orderBy("lastAt", "desc"), limit(50));
+    const unsub = onSnapshot(q, async (snap) => {
+      const mySeq = ++seq;
+      const raw = snap.docs.map((d) => ({ ...(d.data() as Chat), id: d.id }));
+      await Promise.all(raw.map((c) => loadProfile(c.participants.find((p) => p !== user.uid) || "")));
+      if (cancelled || mySeq !== seq) return; // a newer snapshot superseded this one
+      const cs: Chat[] = raw.map((c) => {
+        const p = cache.get(c.participants.find((x) => x !== user.uid) || "");
+        return p ? { ...c, otherName: p.name, otherPhoto: p.photo } : c;
+      });
       setChats(cs.sort((a, b) => (b.lastAt?.seconds || 0) - (a.lastAt?.seconds || 0)));
     }, () => {});
+    return () => { cancelled = true; unsub(); };
   }, [user]);
 
   // Keyboard-aware height: visualViewport.height is the visible area above the keyboard
@@ -149,27 +169,88 @@ export default function PrivateChatsPage() {
     };
   }, []);
 
-  // Messages
+  // Messages — live listener on the newest MSG_PAGE messages, plus older pages fetched
+  // on demand ("Load older"). Messages that slide out of the live window as new ones
+  // arrive are kept in `olderMsgs` so nothing vanishes from the open conversation.
+  const sortMsgs = (arr: Msg[]) => arr.sort((a, b) => (a.createdAt?.seconds ?? Number.MAX_SAFE_INTEGER) - (b.createdAt?.seconds ?? Number.MAX_SAFE_INTEGER));
   useEffect(() => {
+    setOlderMsgs([]);
+    setHasOlder(false);
+    oldestCursorRef.current = null;
+    fetchedOlderRef.current = false;
+    activeChatRef.current = activeChat;
     if (!activeChat) { setMessages([]); return; }
-    const q = query(collection(db, "chats", activeChat, "messages"));
+    const toMsg = (d: QueryDocumentSnapshot): Msg => ({ id: d.id, ...(d.data({ serverTimestamps: "estimate" }) as Omit<Msg, "id">) });
+    const trackOldest = (d: QueryDocumentSnapshot, m: Msg) => {
+      const s = m.createdAt?.seconds;
+      if (s == null) return;
+      if (!oldestCursorRef.current || s < oldestCursorRef.current.seconds) oldestCursorRef.current = { snap: d, seconds: s };
+    };
+    let first = true;
+    const q = query(collection(db, "chats", activeChat, "messages"), orderBy("createdAt", "desc"), limit(MSG_PAGE));
     const unsub = onSnapshot(q, (snap) => {
-      const sorted = snap.docs
-        .map((d) => ({ id: d.id, ...(d.data() as Omit<Msg, "id">) }))
-        .sort((a, b) => (a.createdAt?.seconds ?? Number.MAX_SAFE_INTEGER) - (b.createdAt?.seconds ?? Number.MAX_SAFE_INTEGER));
-      setMessages(sorted);
+      const live = snap.docs.map(toMsg);
+      snap.docs.forEach((d, i) => trackOldest(d, live[i]));
+      if (!fetchedOlderRef.current) setHasOlder(snap.docs.length >= MSG_PAGE);
+      if (first) first = false;
+      else {
+        const slid = snap.docChanges().filter((c) => c.type === "removed").map((c) => toMsg(c.doc));
+        if (slid.length) setOlderMsgs((prev) => {
+          const ids = new Set(prev.map((m) => m.id));
+          return sortMsgs([...prev, ...slid.filter((m) => !ids.has(m.id))]);
+        });
+      }
+      setMessages(sortMsgs(live));
       clearTimeout(scrollTimer.current);
       scrollTimer.current = setTimeout(() => bottomRef.current?.scrollIntoView({ behavior: "smooth" }), 80);
     }, () => {});
     return () => { unsub(); clearTimeout(scrollTimer.current); };
   }, [activeChat]);
 
-  // Mark the open chat as read (on open + as new messages arrive while viewing). Merge
+  const loadOlder = async () => {
+    const cursor = oldestCursorRef.current;
+    if (!activeChat || !cursor || loadingOlder) return;
+    const chatAtStart = activeChat;
+    setLoadingOlder(true);
+    try {
+      const snap = await getDocs(query(collection(db, "chats", chatAtStart, "messages"), orderBy("createdAt", "desc"), startAfter(cursor.snap), limit(MSG_PAGE)));
+      if (chatAtStart !== activeChatRef.current) return;
+      fetchedOlderRef.current = true;
+      const page = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Msg, "id">) }));
+      snap.docs.forEach((d, i) => {
+        const s = page[i].createdAt?.seconds;
+        if (s != null && (!oldestCursorRef.current || s < oldestCursorRef.current.seconds)) oldestCursorRef.current = { snap: d, seconds: s };
+      });
+      setOlderMsgs((prev) => {
+        const ids = new Set(prev.map((m) => m.id));
+        return sortMsgs([...page.filter((m) => !ids.has(m.id)), ...prev]);
+      });
+      setHasOlder(snap.docs.length >= MSG_PAGE);
+    } catch {
+      // keep the button so the user can retry
+    } finally {
+      setLoadingOlder(false);
+    }
+  };
+
+  // Mark the open chat as read — only when the newest message is from the other person
+  // and newer than my stored lastRead (avoids a write on every open/snapshot). Merge
   // into the lastRead map so the other participant's entry isn't clobbered.
+  const liveIds = new Set(messages.map((m) => m.id));
+  const allMsgs = olderMsgs.length ? [...olderMsgs.filter((m) => !liveIds.has(m.id)), ...messages] : messages;
+
+  const lastMarkedRef = useRef<{ chat: string; seconds: number } | null>(null);
+  const myLastRead = activeChat && user ? chats.find((c) => c.id === activeChat)?.lastRead?.[user.uid]?.seconds ?? 0 : 0;
   useEffect(() => {
-    if (!activeChat || !user) return;
+    if (!activeChat || !user || messages.length === 0) return;
+    const newest = messages[messages.length - 1];
+    const newestAt = newest.createdAt?.seconds;
+    if (newest.senderId === user.uid || newestAt == null) return;
+    const marked = lastMarkedRef.current?.chat === activeChat ? lastMarkedRef.current.seconds : 0;
+    if (newestAt <= Math.max(myLastRead, marked)) return;
+    lastMarkedRef.current = { chat: activeChat, seconds: newestAt };
     setDoc(doc(db, "chats", activeChat), { lastRead: { [user.uid]: serverTimestamp() } }, { merge: true }).catch(() => {});
-  }, [activeChat, user, messages.length]);
+  }, [activeChat, user, messages, myLastRead]);
 
   const sendMsg = async () => {
     if (!text.trim() || !user || !activeChat || sending || blockState !== "none") return;
@@ -389,7 +470,7 @@ export default function PrivateChatsPage() {
 
             <div style={{ minHeight: "100%", display: "flex", flexDirection: "column", justifyContent: "flex-end", padding: "16px", gap: "6px", maxWidth: 760, marginLeft: "auto", marginRight: "auto", width: "100%" }}>
 
-              {messages.length === 0 && (
+              {allMsgs.length === 0 && (
                 <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: "32px 0", gap: 20, position: "relative", zIndex: 1 }}>
                   <div style={{ position: "relative", width: 72, height: 72 }}>
                     <div style={{ position: "absolute", inset: 0, borderRadius: "50%", background: "radial-gradient(circle, rgba(168,85,247,0.15) 0%, transparent 70%)", animation: "ghostPulse 3s ease-in-out infinite" }} />
@@ -422,9 +503,17 @@ export default function PrivateChatsPage() {
                 </div>
               )}
 
-              {messages.map((m, i) => {
+              {hasOlder && (
+                <button type="button" onClick={loadOlder} disabled={loadingOlder}
+                  className="self-center px-4 py-1.5 rounded-full text-xs font-semibold border-none cursor-pointer"
+                  style={{ background: "rgba(255,255,255,0.06)", color: "#aaa", position: "relative", zIndex: 1 }}>
+                  {loadingOlder ? "Loading…" : "Load older messages"}
+                </button>
+              )}
+
+              {allMsgs.map((m, i) => {
                 const isMine = m.senderId === user?.uid;
-                const prevSame = i > 0 && messages[i - 1].senderId === m.senderId;
+                const prevSame = i > 0 && allMsgs[i - 1].senderId === m.senderId;
                 const msgType = m.type || "text";
                 const bubbleRadius = isMine
                   ? (prevSame ? "18px 6px 6px 18px" : "18px 18px 6px 18px")
