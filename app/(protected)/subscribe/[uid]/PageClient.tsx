@@ -3,10 +3,11 @@
 import { useState, useEffect, useRef } from "react";
 import { useParams, useSearchParams, useRouter } from "next/navigation";
 import { doc, getDoc, setDoc, Timestamp } from "@/lib/db";
-import { db, auth } from "@/lib/firebase";
+import { db } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth";
 import Link from "next/link";
 import InAppPaymentModal from "@/components/InAppPaymentModal";
+import { getAuthToken, apiUrl } from "@/lib/authToken";
 
 interface CreatorProfile { displayName?: string; photoURL?: string; followersCount?: number; bio?: string; }
 
@@ -49,7 +50,7 @@ export default function SubscribePage() {
     if (!sessionId || !user || processedSubSessionRef.current === sessionId) return;
     processedSubSessionRef.current = sessionId;
     router.replace(`/subscribe/${creatorUid}`);
-    fetch(`${process.env.NEXT_PUBLIC_API_URL ?? ""}/api/subscribe-verify?session_id=${encodeURIComponent(sessionId)}`)
+    fetch(apiUrl(`/api/subscribe-verify?session_id=${encodeURIComponent(sessionId)}`))
       .then((r) => r.json()).then(async (data) => {
         if (!data.ok || !user) return;
         const expiresAt = Timestamp.fromDate(new Date(Date.now() + 30 * 86400000));
@@ -67,8 +68,8 @@ export default function SubscribePage() {
     if (!user || subscribing) return;
     setSubscribing(tierId);
     try {
-      const token = await auth.currentUser?.getIdToken(); if (!token) throw new Error("no token");
-      const res = await fetch("/api/subscribe-payment-intent", {
+      const token = await getAuthToken(); if (!token) throw new Error("no token");
+      const res = await fetch(apiUrl("/api/subscribe-payment-intent"), {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ tier: tierId, creatorUid, creatorName: profile?.displayName || "Creator", token }),
       });

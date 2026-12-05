@@ -3,9 +3,10 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { useParams, useSearchParams } from "next/navigation";
 import { doc, getDoc, updateDoc, increment, addDoc, collection, serverTimestamp } from "@/lib/db";
-import { db, auth } from "@/lib/firebase";
+import { db } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth";
 import Link from "next/link";
+import { getAuthToken, apiUrl } from "@/lib/authToken";
 
 interface Exercise { name: string; durationSecs: number; sets?: number; reps?: number; weightKg?: number; }
 interface GhostWorkout {
@@ -34,15 +35,15 @@ export default function GhostSessionPage() {
   useEffect(() => {
     const sessionId = searchParams.get("ppv_session_id");
     if (!sessionId) return;
-    fetch(`/api/ppv-verify?session_id=${sessionId}`).then((r) => r.json()).then((d) => { if (d.ok) setUnlocked(true); }).catch(() => {});
+    fetch(apiUrl(`/api/ppv-verify?session_id=${sessionId}`)).then((r) => r.json()).then((d) => { if (d.ok) setUnlocked(true); }).catch(() => {});
   }, [searchParams]);
 
   const buyWorkout = async () => {
     if (!user || buying || !workout) return;
     setBuying(true);
     try {
-      const token = await auth.currentUser?.getIdToken(); if (!token) throw new Error("no token");
-      const res = await fetch("/api/ppv-checkout", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ postId: id, postCol: "ghostWorkouts", authorId: workout.authorId || "", authorName: workout.hostName, priceCents: workout.price, caption: workout.title, token }) });
+      const token = await getAuthToken(); if (!token) throw new Error("no token");
+      const res = await fetch(apiUrl("/api/ppv-checkout"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ postId: id, postCol: "ghostWorkouts", authorId: workout.authorId || "", authorName: workout.hostName, priceCents: workout.price, caption: workout.title, token }) });
       const data = await res.json();
       if (data.url) window.location.href = data.url;
     } catch {}

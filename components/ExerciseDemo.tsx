@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from "react";
 import dynamic from "next/dynamic";
+import { apiUrl } from "@/lib/authToken";
 
 const Model = dynamic(
   () => import("react-body-highlighter").then(m => m.default),
@@ -417,7 +418,7 @@ export default function ExerciseDemo({ exerciseName, onClose }: Props) {
   useEffect(() => {
     if (!exerciseName.trim()) return;
     setLoading(true); setInfo(null);
-    fetch(`/api/exercise-info?name=${encodeURIComponent(exerciseName)}`)
+    fetch(apiUrl(`/api/exercise-info?name=${encodeURIComponent(exerciseName)}`))
       .then(r => r.ok ? r.json() : null)
       .then(d => { setInfo(d); setLoading(false); })
       .catch(() => setLoading(false));
@@ -428,7 +429,7 @@ export default function ExerciseDemo({ exerciseName, onClose }: Props) {
     if (tab !== "bodyweight" && tab !== "weighted") return;
     setBrowseItems([]); setSelected(null); setSelInfo(null);
     setBrowseLoading(true);
-    fetch(`/api/exercise-browse?type=${tab}`)
+    fetch(apiUrl(`/api/exercise-browse?type=${tab}`))
       .then(r => r.ok ? r.json() : [])
       .then(d => { setBrowseItems(d); setBrowseLoading(false); })
       .catch(() => setBrowseLoading(false));
@@ -437,7 +438,7 @@ export default function ExerciseDemo({ exerciseName, onClose }: Props) {
   /* Fetch detail for a browse item */
   const openBrowse = (name: string) => {
     setSelected(name); setSelInfo(null); setSelLoading(true);
-    fetch(`/api/exercise-info?name=${encodeURIComponent(name)}`)
+    fetch(apiUrl(`/api/exercise-info?name=${encodeURIComponent(name)}`))
       .then(r => r.ok ? r.json() : null)
       .then(d => { setSelInfo(d); setSelLoading(false); })
       .catch(() => setSelLoading(false));

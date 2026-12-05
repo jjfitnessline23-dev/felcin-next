@@ -9,6 +9,7 @@ import Link from "next/link";
 import { useAuth } from "@/lib/auth";
 import PageHeader from "@/components/PageHeader";
 import ExerciseDemo from "@/components/ExerciseDemo";
+import { apiUrl } from "@/lib/authToken";
 
 /* ── Types ── */
 type SetType = "W" | "S" | "D";
@@ -293,7 +294,7 @@ export default function WorkoutsPage() {
     if (searchOpen === null || searchQuery.length < 2) { setSearchResults([]); return; }
     const t = setTimeout(async () => {
       setSearchLoading(true);
-      try { const r = await fetch(`/api/exercise-search?q=${encodeURIComponent(searchQuery)}`); if (r.ok) setSearchResults(await r.json()); }
+      try { const r = await fetch(apiUrl(`/api/exercise-search?q=${encodeURIComponent(searchQuery)}`)); if (r.ok) setSearchResults(await r.json()); }
       catch {} finally { setSearchLoading(false); }
     }, 300);
     return () => clearTimeout(t);

@@ -2,11 +2,12 @@
 
 import { useState, useEffect } from "react";
 import { collection, query, where, getDocs, or } from "@/lib/db";
-import { db, auth } from "@/lib/firebase";
+import { db } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth";
 import { useRouter, useSearchParams } from "next/navigation";
 import PageHeader from "@/components/PageHeader";
 import { ListSkeleton } from "@/components/SkeletonCard";
+import { getAuthToken, apiUrl } from "@/lib/authToken";
 
 interface TrainingSession {
   id: string;
@@ -71,9 +72,9 @@ export default function TrainingSessionsPage() {
     setVerifying(true);
     (async () => {
       try {
-        const token = await auth.currentUser?.getIdToken();
+        const token = await getAuthToken();
         if (!token) { setVerifying(false); return; }
-        const res = await fetch("/api/training-session-verify", {
+        const res = await fetch(apiUrl("/api/training-session-verify"), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ stripeSessionId, token }),

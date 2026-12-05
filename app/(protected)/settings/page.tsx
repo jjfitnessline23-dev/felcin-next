@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { doc, getDoc, setDoc, updateDoc, collection, getDocs, deleteDoc } from "@/lib/db";
-import { db, auth } from "@/lib/firebase";
+import { db } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
@@ -10,6 +10,7 @@ import PageHeader from "@/components/PageHeader";
 import { usePurchasesAllowed } from "@/hooks/usePurchasesAllowed";
 import { isHalloweenActive, setHalloweenPref, isAutoHalloweenWindow } from "@/components/HalloweenTheme";
 import { isChristmasActive, setChristmasPref, isAutoChristmasWindow } from "@/components/ChristmasTheme";
+import { getAuthToken, apiUrl } from "@/lib/authToken";
 
 interface BlockedUser { uid: string; displayName?: string; photoURL?: string; }
 
@@ -108,8 +109,8 @@ export default function SettingsPage() {
     const sid = params.get("premium_session_id");
     if (!sid) return;
     (async () => {
-      const token = await auth.currentUser?.getIdToken();
-      fetch(`/api/premium-verify?session_id=${sid}`, { headers: { authorization: `Bearer ${token ?? ""}` } })
+      const token = await getAuthToken();
+      fetch(apiUrl(`/api/premium-verify?session_id=${sid}`), { headers: { authorization: `Bearer ${token ?? ""}` } })
         .then((r) => r.json())
         .then((d) => { if (d.ok) { setIsPremium(true); setPremiumMsg("Premium activated — welcome!"); } })
         .catch(() => {})
@@ -124,8 +125,8 @@ export default function SettingsPage() {
     if (!user || premiumLoading) return;
     setPremiumLoading(true);
     try {
-      const token = await auth.currentUser?.getIdToken();
-      const res = await fetch("/api/premium-checkout", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ plan, token }) });
+      const token = await getAuthToken();
+      const res = await fetch(apiUrl("/api/premium-checkout"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ plan, token }) });
       const data = await res.json();
       if (data.url) { window.location.href = data.url; return; }
       setPremiumMsg(data.error || "Couldn't start checkout — please try again");
@@ -140,8 +141,8 @@ export default function SettingsPage() {
     if (!window.confirm("Cancel Felcin Premium? It stays active until the end of the current billing period.")) return;
     setPremiumCancelling(true);
     try {
-      const token = await auth.currentUser?.getIdToken(true);
-      const res = await fetch("/api/premium-cancel", { method: "POST", headers: { authorization: `Bearer ${token ?? ""}` } });
+      const token = await getAuthToken(true);
+      const res = await fetch(apiUrl("/api/premium-cancel"), { method: "POST", headers: { authorization: `Bearer ${token ?? ""}` } });
       const data = await res.json().catch(() => ({}));
       setPremiumMsg(res.ok ? "Premium cancelled — active until period end." : (data.error || "Could not cancel — try again"));
     } catch {

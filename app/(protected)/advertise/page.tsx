@@ -4,10 +4,11 @@ import { useState, useEffect, useRef } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import { collection, addDoc, getDocs, query, where, orderBy, Timestamp } from "@/lib/db";
 import { ref, uploadBytesResumable, getDownloadURL } from "firebase/storage";
-import { db, storage, auth } from "@/lib/firebase";
+import { db, storage } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth";
 import { assertMediaClean, NudityBlockedError } from "@/lib/moderateMedia";
 import { ListSkeleton } from "@/components/SkeletonCard";
+import { getAuthToken, apiUrl } from "@/lib/authToken";
 
 const AD_TIERS = [
   { id: "starter", label: "Starter",  price: "$29",  impressions: "10,000",  days: 7,  color: "#635bff", features: ["10,000 impressions", "7-day campaign", "Image or video", "Click tracking"] },
@@ -53,8 +54,8 @@ export default function AdvertisePage() {
     if (!aiDesc.trim() || generatingCopy) return;
     setGeneratingCopy(true);
     try {
-      const token = await auth.currentUser?.getIdToken();
-      const res = await fetch("/api/ai-ad-copy", {
+      const token = await getAuthToken();
+      const res = await fetch(apiUrl("/api/ai-ad-copy"), {
         method: "POST",
         headers: { "Content-Type": "application/json", authorization: `Bearer ${token}` },
         body: JSON.stringify({ description: aiDesc.trim(), audience: aiAudience.trim(), goal: aiGoal.trim() }),
@@ -85,7 +86,7 @@ export default function AdvertisePage() {
     if (!sessionId || !user || processedRef.current === sessionId) return;
     processedRef.current = sessionId;
     router.replace("/advertise");
-    fetch(`/api/ad-verify?session_id=${encodeURIComponent(sessionId)}`)
+    fetch(apiUrl(`/api/ad-verify?session_id=${encodeURIComponent(sessionId)}`))
       .then((r) => r.json())
       .then(async (data) => {
         if (!data.ok) return;
@@ -131,8 +132,8 @@ export default function AdvertisePage() {
     if (!linkUrl.trim()) { showToast("Add a link URL"); return; }
     setSubmitting(true);
     try {
-      const token = await auth.currentUser?.getIdToken();
-      const res = await fetch("/api/ad-checkout", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tier, title: title.trim(), adBody: adBody.trim(), mediaUrl, mediaType, linkUrl: linkUrl.trim(), token }) });
+      const token = await getAuthToken();
+      const res = await fetch(apiUrl("/api/ad-checkout"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tier, title: title.trim(), adBody: adBody.trim(), mediaUrl, mediaType, linkUrl: linkUrl.trim(), token }) });
       const data = await res.json();
       if (data.url) window.location.href = data.url;
       else { showToast(data.error || "Something went wrong"); setSubmitting(false); }

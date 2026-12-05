@@ -6,11 +6,12 @@ import {
   collection, doc, getDoc, addDoc, updateDoc, onSnapshot, setDoc,
   query, orderBy, limit, serverTimestamp, increment,
 } from "@/lib/db";
-import { db, auth } from "@/lib/firebase";
+import { db } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth";
 import Link from "next/link";
 import AgoraVideo from "@/components/AgoraVideo";
 import GhostGiftReveal, { type GhostVariant } from "@/components/GhostGiftReveal";
+import { getAuthToken, apiUrl } from "@/lib/authToken";
 
 const GIFTS = [
   // Tier 1 — $0.99
@@ -235,7 +236,7 @@ export default function StreamViewerPage() {
     if (!sessionId || !user || processedGiftSessionRef.current === sessionId) return;
     processedGiftSessionRef.current = sessionId;
     router.replace(`/live/${streamId}`);
-    fetch(`${process.env.NEXT_PUBLIC_API_URL ?? ""}/api/gift-verify?session_id=${encodeURIComponent(sessionId)}`)
+    fetch(apiUrl(`/api/gift-verify?session_id=${encodeURIComponent(sessionId)}`))
       .then((r) => r.json())
       .then(async (data) => {
         if (!data.ok) return;
@@ -330,8 +331,8 @@ export default function StreamViewerPage() {
     if (!user || sending || !stream) return;
     setSending(gift.id);
     try {
-      const token = await auth.currentUser?.getIdToken(); if (!token) throw new Error("no token");
-      const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL ?? ""}/api/gift-checkout`, {
+      const token = await getAuthToken(); if (!token) throw new Error("no token");
+      const res = await fetch(apiUrl(`/api/gift-checkout`), {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ giftType: gift.id, streamId, hostId: stream.hostId, token }),
       });

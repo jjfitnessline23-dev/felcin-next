@@ -12,6 +12,7 @@ import PageHeader from "@/components/PageHeader";
 import { deriveNameFromEmail } from "@/lib/nameUtils";
 import { assertMediaClean, NudityBlockedError } from "@/lib/moderateMedia";
 import { logError } from "@/lib/logError";
+import { getAuthToken, apiUrl } from "@/lib/authToken";
 
 const IS_CAP = process.env.NEXT_PUBLIC_CAPACITOR_BUILD === "true";
 
@@ -111,30 +112,20 @@ export default function ProfileSettingsPage() {
     setDeleting(true);
     setDeleteError("");
     try {
-      // Token must come from the native plugin on Capacitor (web `auth` is null there).
-      let token: string | undefined;
-      if (IS_CAP) {
-        const { FirebaseAuthentication } = await import("@capacitor-firebase/authentication");
-        token = (await FirebaseAuthentication.getIdToken()).token;
-      } else {
-        token = await auth?.currentUser?.getIdToken();
-      }
-      // Server deletion (admin SDK) is authoritative — this is what actually removes the account.
-      await fetch("/api/delete-account", {
+      // Fresh token (works on web + native) — the server needs a valid one to authorize.
+      const token = await getAuthToken(true);
+      if (!token) throw new Error("Not signed in");
+      // Server deletion (admin SDK) is authoritative: it cancels Stripe subscriptions,
+      // deletes the data and then the Firebase Auth user. A client-side deleteUser()
+      // would fail with auth/requires-recent-login, so we don't attempt it.
+      const res = await fetch(apiUrl("/api/delete-account"), {
         method: "DELETE",
         headers: { Authorization: `Bearer ${token}` },
       });
-      // Best-effort client-side auth removal. The context `user` is a synthesized
-      // object (see lib/auth), so use the native plugin / real currentUser instead.
-      try {
-        if (IS_CAP) {
-          const { FirebaseAuthentication } = await import("@capacitor-firebase/authentication");
-          await FirebaseAuthentication.deleteUser();
-        } else if (auth?.currentUser) {
-          await deleteUser(auth.currentUser);
-        }
-      } catch (e) {
-        logError("profile-settings.deleteAuthUser", e, { uid: user.uid, email: user.email });
+      if (!res.ok) throw new Error(`delete-account failed (${res.status})`);
+      // The auth user no longer exists server-side; clear the local session.
+      try { await signOut(); } catch (e) {
+        logError("profile-settings.signOutAfterDelete", e, { uid: user.uid, email: user.email });
       }
       router.replace("/login");
     } catch (err: unknown) {

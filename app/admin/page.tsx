@@ -11,6 +11,7 @@ import {
 import { collection, collectionGroup, query, orderBy, limit, getDocs, doc, deleteDoc, updateDoc, getDoc, setDoc, onSnapshot } from "@/lib/db";
 import { auth, db, OWNER_UIDS } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth";
+import { getAuthToken, apiUrl } from "@/lib/authToken";
 
 interface Post { id: string; authorId: string; caption?: string; mediaUrl?: string; contentType?: string; mimeType?: string; status?: string; createdAt?: { seconds: number }; }
 interface Reel { id: string; authorId: string; caption?: string; mediaUrl?: string; status?: string; createdAt?: { seconds: number }; }
@@ -456,8 +457,8 @@ export default function AdminPortalPage() {
     if (loadingStats) return;
     setLoadingStats(true);
     try {
-      const token = await auth.currentUser?.getIdToken();
-      const res = await fetch("/api/admin/stripe-stats", { headers: { authorization: `Bearer ${token}` } });
+      const token = await getAuthToken();
+      const res = await fetch(apiUrl("/api/admin/stripe-stats"), { headers: { authorization: `Bearer ${token}` } });
       if (res.ok) setStripeStats(await res.json());
     } catch { /* silent */ } finally {
       setLoadingStats(false);
@@ -469,8 +470,8 @@ export default function AdminPortalPage() {
     setBackfillRunning(true);
     setBackfillMsg(null);
     try {
-      const token = await auth.currentUser?.getIdToken();
-      const res = await fetch("/api/admin/backfill-authors", {
+      const token = await getAuthToken();
+      const res = await fetch(apiUrl("/api/admin/backfill-authors"), {
         method: "POST",
         headers: { authorization: `Bearer ${token}`, "Content-Type": "application/json" },
         body: JSON.stringify({ scanLimit: 3000 }),
@@ -495,8 +496,8 @@ export default function AdminPortalPage() {
     setSavingName(true);
     setNameMsg(null);
     try {
-      const token = await auth.currentUser?.getIdToken();
-      const res = await fetch("/api/admin/set-display-name", {
+      const token = await getAuthToken();
+      const res = await fetch(apiUrl("/api/admin/set-display-name"), {
         method: "POST",
         headers: { authorization: `Bearer ${token}`, "Content-Type": "application/json" },
         body: JSON.stringify({ name }),
@@ -569,8 +570,8 @@ export default function AdminPortalPage() {
     // count fixes, and the whole user tree. A client delete only reached the root doc and
     // left everything else orphaned.
     try {
-      const token = await auth.currentUser?.getIdToken();
-      const res = await fetch("/api/admin/delete-user", {
+      const token = await getAuthToken();
+      const res = await fetch(apiUrl("/api/admin/delete-user"), {
         method: "POST",
         headers: { "Content-Type": "application/json", authorization: `Bearer ${token ?? ""}` },
         body: JSON.stringify({ targetUid: id }),
@@ -590,8 +591,8 @@ export default function AdminPortalPage() {
     // Must go server-side: rules only let a user update their OWN doc, so a client-side
     // ban write to another user's doc is denied (it silently used to no-op here).
     try {
-      const token = await auth.currentUser?.getIdToken();
-      const res = await fetch("/api/admin/ban-user", {
+      const token = await getAuthToken();
+      const res = await fetch(apiUrl("/api/admin/ban-user"), {
         method: "POST",
         headers: { "Content-Type": "application/json", authorization: `Bearer ${token ?? ""}` },
         body: JSON.stringify({ targetUid: id, banned: next }),
@@ -637,8 +638,8 @@ export default function AdminPortalPage() {
     setFollowBackfillRunning(true);
     setFollowBackfillMsg(null);
     try {
-      const token = await auth.currentUser?.getIdToken(true);
-      const res = await fetch("/api/admin/backfill-follow-counts", { method: "POST", headers: { authorization: `Bearer ${token ?? ""}` } });
+      const token = await getAuthToken(true);
+      const res = await fetch(apiUrl("/api/admin/backfill-follow-counts"), { method: "POST", headers: { authorization: `Bearer ${token ?? ""}` } });
       const d = await res.json().catch(() => ({}));
       setFollowBackfillMsg(res.ok ? `✅ Done — ${d.updated}/${d.usersScanned} users recomputed` : (d.error || "Failed — try again"));
     } catch (e: any) {
@@ -656,8 +657,8 @@ export default function AdminPortalPage() {
     setWorkoutCleanRunning(true);
     setWorkoutCleanMsg(null);
     try {
-      const token = await auth.currentUser?.getIdToken(true);
-      const res = await fetch("/api/admin/backfill-workout-data", {
+      const token = await getAuthToken(true);
+      const res = await fetch(apiUrl("/api/admin/backfill-workout-data"), {
         method: "POST",
         headers: { authorization: `Bearer ${token ?? ""}`, "Content-Type": "application/json" },
         body: JSON.stringify({ apply }),
@@ -695,8 +696,8 @@ export default function AdminPortalPage() {
     setTestAcctRunning(true);
     setTestAcctMsg(null);
     try {
-      const token = await auth.currentUser?.getIdToken(true);
-      const res = await fetch("/api/admin/remove-test-accounts", {
+      const token = await getAuthToken(true);
+      const res = await fetch(apiUrl("/api/admin/remove-test-accounts"), {
         method: "POST",
         headers: { authorization: `Bearer ${token ?? ""}`, "Content-Type": "application/json" },
         body: JSON.stringify({ apply }),
@@ -1575,8 +1576,8 @@ export default function AdminPortalPage() {
             onRun={async (sendEmail: boolean) => {
               setDiagRunning(true);
               try {
-                const token = await auth.currentUser?.getIdToken();
-                const res = await fetch("/api/admin/diagnostics", {
+                const token = await getAuthToken();
+                const res = await fetch(apiUrl("/api/admin/diagnostics"), {
                   method: "POST",
                   headers: { "Content-Type": "application/json", authorization: `Bearer ${token}` },
                   body: JSON.stringify({ sendEmail }),

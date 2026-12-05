@@ -5,6 +5,31 @@ import { sendEmailVerification, reload } from "firebase/auth";
 import { useAuth } from "@/lib/auth";
 import { auth } from "@/lib/firebase";
 
+// auth (web SDK) is null on Capacitor builds — use the native plugin there.
+const IS_CAP = process.env.NEXT_PUBLIC_CAPACITOR_BUILD === "true";
+
+// Reloads the signed-in user and returns whether their email is now verified.
+async function reloadAndCheckVerified(): Promise<boolean> {
+  if (IS_CAP) {
+    const { FirebaseAuthentication } = await import("@capacitor-firebase/authentication");
+    await FirebaseAuthentication.reload();
+    const { user } = await FirebaseAuthentication.getCurrentUser();
+    return !!user?.emailVerified;
+  }
+  if (!auth?.currentUser) return false;
+  await reload(auth.currentUser);
+  return !!auth.currentUser?.emailVerified;
+}
+
+async function resendVerification(): Promise<void> {
+  if (IS_CAP) {
+    const { FirebaseAuthentication } = await import("@capacitor-firebase/authentication");
+    await FirebaseAuthentication.sendEmailVerification();
+    return;
+  }
+  if (auth?.currentUser) await sendEmailVerification(auth.currentUser);
+}
+
 export default function EmailVerifyBanner() {
   const { user } = useAuth();
   const [sent, setSent] = useState(false);
@@ -21,9 +46,7 @@ export default function EmailVerifyBanner() {
 
     const id = setInterval(async () => {
       try {
-        if (!auth.currentUser) return;
-        await reload(auth.currentUser);
-        if (auth.currentUser.emailVerified) {
+        if (await reloadAndCheckVerified()) {
           clearInterval(id);
           window.location.reload();
         }
@@ -38,17 +61,16 @@ export default function EmailVerifyBanner() {
 
   const resend = async () => {
     try {
-      await sendEmailVerification(auth.currentUser!);
+      await resendVerification();
       setSent(true);
     } catch {}
   };
 
   const checkNow = async () => {
-    if (!auth.currentUser || checking) return;
+    if (checking) return;
     setChecking(true);
     try {
-      await reload(auth.currentUser);
-      if (auth.currentUser.emailVerified) {
+      if (await reloadAndCheckVerified()) {
         window.location.reload();
       } else {
         setChecking(false);

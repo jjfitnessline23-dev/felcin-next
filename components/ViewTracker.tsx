@@ -5,6 +5,7 @@
 // just the lightweight trigger.
 
 import { useEffect } from "react";
+import { apiUrl } from "@/lib/authToken";
 
 export default function ViewTracker() {
   useEffect(() => {
@@ -12,7 +13,7 @@ export default function ViewTracker() {
       const key = "felcin_visit_" + new Date().toISOString().split("T")[0];
       if (localStorage.getItem(key)) return;
       localStorage.setItem(key, "1");
-      fetch("/api/track-view", { method: "POST", keepalive: true }).catch(() => {});
+      fetch(apiUrl("/api/track-view"), { method: "POST", keepalive: true }).catch(() => {});
     } catch { /* ignore */ }
   }, []);
   return null;

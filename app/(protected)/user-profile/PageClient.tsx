@@ -6,12 +6,13 @@ import {
   collection, query, where, getDocs, limit, orderBy,
   doc, getDoc, setDoc, deleteDoc, onSnapshot, addDoc, serverTimestamp,
 } from "@/lib/db";
-import { db, auth } from "@/lib/firebase";
+import { db } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth";
 import { sendNotification } from "@/lib/notify";
 import { followRequest } from "@/lib/follow";
 import Link from "next/link";
 import InAppPaymentModal from "@/components/InAppPaymentModal";
+import { getAuthToken, apiUrl } from "@/lib/authToken";
 
 interface UserProfile {
   displayName?: string;
@@ -100,8 +101,8 @@ export default function UserProfilePage() {
     if (!user || tipping || !profile) return;
     setTipping(true);
     try {
-      const token = await auth.currentUser?.getIdToken();
-      const res = await fetch("/api/tip-payment-intent", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ creatorUid: uid, creatorName: profile.displayName || "Creator", amountCents: tipAmount, token }) });
+      const token = await getAuthToken();
+      const res = await fetch(apiUrl("/api/tip-payment-intent"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ creatorUid: uid, creatorName: profile.displayName || "Creator", amountCents: tipAmount, token }) });
       const data = await res.json();
       if (data.clientSecret) { setTipModal(false); setTipPayment({ clientSecret: data.clientSecret, amount: tipAmount }); }
     } catch {}
@@ -112,7 +113,7 @@ export default function UserProfilePage() {
   useEffect(() => {
     const tipSessionId = searchParams.get("tip_session_id");
     if (!tipSessionId) return;
-    fetch(`/api/tip-verify?session_id=${tipSessionId}`).catch(() => {});
+    fetch(apiUrl(`/api/tip-verify?session_id=${tipSessionId}`)).catch(() => {});
   }, [searchParams]);
 
   useEffect(() => {

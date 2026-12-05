@@ -2,7 +2,8 @@
 
 import { useState } from "react";
 import { useAuth } from "@/lib/auth";
-import { auth } from "@/lib/firebase";
+
+import { getAuthToken, apiUrl } from "@/lib/authToken";
 
 export default function WatchLinkPage() {
   const { user } = useAuth();
@@ -19,8 +20,8 @@ export default function WatchLinkPage() {
     setMessage("");
 
     try {
-      const token = await auth.currentUser?.getIdToken();
-      const res = await fetch("/api/watch-claim", {
+      const token = await getAuthToken();
+      const res = await fetch(apiUrl("/api/watch-claim"), {
         method: "POST",
         headers: { "Content-Type": "application/json", authorization: `Bearer ${token}` },
         body: JSON.stringify({ code: trimmed }),

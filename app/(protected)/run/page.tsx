@@ -4,13 +4,14 @@ import { useState, useEffect, useRef } from "react";
 import dynamic from "next/dynamic";
 import FelcinLogo from "@/components/FelcinLogo";
 import { useAuth } from "@/lib/auth";
-import { db, auth, storage, OWNER_UIDS } from "@/lib/firebase";
+import { db, storage, OWNER_UIDS } from "@/lib/firebase";
 import { ref as storageRef, uploadBytes, getDownloadURL } from "firebase/storage";
 import { makeActivityCard } from "@/lib/activityCard";
 import Link from "next/link";
 import { collection, addDoc, getDocs, getDoc, query, limit, serverTimestamp, doc, setDoc, updateDoc, deleteDoc } from "@/lib/db";
 import { snapToRoads } from "@/lib/mapMatch";
 import { Capacitor } from "@capacitor/core";
+import { getAuthToken, apiUrl } from "@/lib/authToken";
 
 const RunMap = dynamic(() => import("@/components/RunMap"), {
   ssr: false,
@@ -558,8 +559,8 @@ export default function RunPage() {
     const day = new Date().toLocaleDateString("en-US", { weekday: "short" });
     const name = isCycle ? `${day} Ride` : `${day} Run`;
     try {
-      const token = await auth.currentUser?.getIdToken();
-      const res = await fetch("/api/save-run", {
+      const token = await getAuthToken();
+      const res = await fetch(apiUrl("/api/save-run"), {
         method: "POST",
         headers: { "Content-Type": "application/json", authorization: `Bearer ${token}` },
         body: JSON.stringify({

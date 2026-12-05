@@ -12,6 +12,7 @@ import {
 import { db, OWNER_UIDS } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth";
 import { sendNotification } from "@/lib/notify";
+import { apiUrl } from "@/lib/authToken";
 
 interface Post {
   id: string;
@@ -174,7 +175,7 @@ export default function PostCard({ post, onBlock, boostEnabled = true }: { post:
     try {
       const token = await user.getIdToken();
       const col = post.contentType === "reel" ? "reels" : "posts";
-      const res = await fetch("/api/ppv-checkout", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ postId: post.id, postCol: col, authorId: post.authorId, authorName: post.authorName, priceCents: post.ppvPrice, caption: post.caption, token }) });
+      const res = await fetch(apiUrl("/api/ppv-checkout"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ postId: post.id, postCol: col, authorId: post.authorId, authorName: post.authorName, priceCents: post.ppvPrice, caption: post.caption, token }) });
       const data = await res.json();
       if (data.url) window.location.href = data.url;
     } catch {}
@@ -609,7 +610,7 @@ export default function PostCard({ post, onBlock, boostEnabled = true }: { post:
     setBoosting(true);
     try {
       const token = await user.getIdToken();
-      const res = await fetch("/api/boost-checkout", {
+      const res = await fetch(apiUrl("/api/boost-checkout"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ postId: post.id, tier, token }),

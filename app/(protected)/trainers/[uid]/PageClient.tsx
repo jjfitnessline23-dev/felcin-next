@@ -2,10 +2,11 @@
 
 import { useState, useEffect } from "react";
 import { doc, getDoc } from "@/lib/db";
-import { db, auth } from "@/lib/firebase";
+import { db } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth";
 import { useParams, useRouter } from "next/navigation";
 import PageHeader from "@/components/PageHeader";
+import { getAuthToken, apiUrl } from "@/lib/authToken";
 
 interface TrainerProfile {
   displayName: string;
@@ -43,9 +44,9 @@ export default function TrainerProfileClient() {
     setBooking(true);
     setBookError("");
     try {
-      const token = await auth.currentUser?.getIdToken(); if (!token) throw new Error("no token");
+      const token = await getAuthToken(); if (!token) throw new Error("no token");
       const sessionDate = `${selectedDate}T${selectedTime}:00`;
-      const res = await fetch("/api/training-session-checkout", {
+      const res = await fetch(apiUrl("/api/training-session-checkout"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ trainerId: uid, sessionDate, token, returnUrl: `${window.location.origin}/training-sessions` }),
