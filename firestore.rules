@@ -17,7 +17,7 @@ service cloud.firestore {
     // key in the new doc, so one helper covers create + update.
     function changedKeys() {
       return resource == null
-        ? request.resource.data.keys()
+        ? request.resource.data.keys().toSet()
         : request.resource.data.diff(resource.data).affectedKeys();
     }
 
