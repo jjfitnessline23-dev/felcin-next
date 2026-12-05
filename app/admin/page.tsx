@@ -618,7 +618,7 @@ export default function AdminPortalPage() {
       await setDoc(doc(db, "config", "features"), { [field]: next }, { merge: true });
       setVal(next);
     } catch (e: any) {
-      setToggleError(`Toggle failed: ${e.message} (uid: ${auth.currentUser?.uid ?? "not signed in"})`);
+      setToggleError(`Toggle failed: ${e.message} (uid: ${auth?.currentUser?.uid ?? "not signed in"})`);
     }
     setToggling(false);
   };

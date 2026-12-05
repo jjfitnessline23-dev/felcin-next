@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useRef } from "react";
 import { doc, getDoc, setDoc } from "@/lib/db";
-import { updateProfile, deleteUser } from "firebase/auth";
+import { updateProfile } from "firebase/auth";
 import { ref, uploadBytesResumable, getDownloadURL } from "firebase/storage";
 import { db, storage, auth, OWNER_UIDS } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth";
