@@ -103,14 +103,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             const profile = {
               displayName: u.displayName || deriveNameFromEmail(u.email || ""),
               photoURL: u.photoURL || "",
-              email: u.email || "",
             };
+            // Email is private: rules reject it on users/{uid} and the public profile,
+            // so it lives in users/{uid}/settings/private.
             // Referral capture: if this user arrived via an invite link (?ref=<uid> saved at
             // login), record who referred them on their OWN doc. First account creation only.
             let referredBy = "";
             try { const r = localStorage.getItem("felcin_ref") || ""; if (r && r !== u.uid) referredBy = r; } catch {}
             setDoc(doc(db, "users", u.uid), referredBy ? { ...profile, referredBy } : profile, { merge: true }).catch(() => {});
             setDoc(doc(db, "users", u.uid, "public", "profile"), profile, { merge: true }).catch(() => {});
+            setDoc(doc(db, "users", u.uid, "settings", "private"), { email: u.email || "" }, { merge: true }).catch(() => {});
             if (referredBy) { try { localStorage.removeItem("felcin_ref"); } catch {} }
           }
         } catch {
