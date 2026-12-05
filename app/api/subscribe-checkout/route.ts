@@ -1,8 +1,8 @@
 export const dynamic = "force-dynamic";
 import { verifyToken, getCreatorStripeId, getCreatorFollowersCount, MONETIZATION_FOLLOWER_THRESHOLD } from "@/lib/firebaseAdmin";
 import { NextRequest, NextResponse } from "next/server";
-import Stripe from "stripe";
 import { rateLimit } from "@/lib/rateLimit";
+import { getStripe, serverError, siteOrigin } from "@/lib/stripeServer";
 
 const PLATFORM_FEE_PCT = 30;
 
@@ -12,44 +12,43 @@ const TIERS: Record<string, { name: string; amount: number }> = {
 };
 
 export async function POST(req: NextRequest) {
-  const stripe = new Stripe((process.env.STRIPE_SECRET_KEY ?? "").replace(/^﻿/, "").trim(), { httpClient: Stripe.createFetchHttpClient() });
   try {
-    const { tier, creatorUid, creatorName = "Creator", token } = await req.json();
+    const body = await req.json().catch(() => null);
+    if (!body) return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
+    const { tier, creatorUid, creatorName = "Creator" } = body;
     const tierData = TIERS[tier];
-    if (!tierData || !creatorUid || !token) return NextResponse.json({ error: "Invalid request" }, { status: 400 });
+    if (!tierData || !creatorUid || typeof creatorUid !== "string") return NextResponse.json({ error: "Invalid request" }, { status: 400 });
 
-    const buyerUid = await verifyToken(req.headers.get("authorization") ?? token);
+    const buyerUid = await verifyToken(req.headers.get("authorization") ?? body.token);
     if (!buyerUid) return NextResponse.json({ error: "Invalid token" }, { status: 401 });
     if (!await rateLimit(`subscribe:${buyerUid}`, 5, 60_000)) {
       return NextResponse.json({ error: "Too many requests" }, { status: 429 });
     }
+    if (buyerUid === creatorUid) return NextResponse.json({ error: "Cannot subscribe to yourself" }, { status: 400 });
 
-    const followers = await getCreatorFollowersCount(creatorUid);
+    const [followers, creatorStripeId] = await Promise.all([
+      getCreatorFollowersCount(creatorUid),
+      getCreatorStripeId(creatorUid),
+    ]);
     if (followers < MONETIZATION_FOLLOWER_THRESHOLD) return NextResponse.json({ error: "Creator not eligible for monetization" }, { status: 403 });
+    if (!creatorStripeId) return NextResponse.json({ error: "Creator has not connected a payout account" }, { status: 402 });
 
     const platformFee = Math.round(tierData.amount * PLATFORM_FEE_PCT / 100);
-    const creatorStripeId = await getCreatorStripeId(creatorUid);
-
-    const origin = req.headers.get("origin") || "https://felcin.com";
-    const sessionParams: Stripe.Checkout.SessionCreateParams = {
+    // Never build redirect URLs from the request Origin header (spoofable / native scheme).
+    const origin = siteOrigin();
+    const session = await getStripe().checkout.sessions.create({
       mode: "payment",
-      line_items: [{ price_data: { currency: "usd", unit_amount: tierData.amount, product_data: { name: `${tierData.name} - ${creatorName}` } }, quantity: 1 }],
-      success_url: `${origin}/subscribe/${creatorUid}?sub_session_id={CHECKOUT_SESSION_ID}`,
-      cancel_url: `${origin}/user-profile?uid=${creatorUid}`,
-      metadata: { app: "felcin", buyerUid, creatorUid, tier },
-    };
-
-    if (creatorStripeId) {
-      sessionParams.payment_intent_data = {
+      line_items: [{ price_data: { currency: "usd", unit_amount: tierData.amount, product_data: { name: `${tierData.name} - ${String(creatorName).slice(0, 100)}` } }, quantity: 1 }],
+      success_url: `${origin}/subscribe/${encodeURIComponent(creatorUid)}?sub_session_id={CHECKOUT_SESSION_ID}`,
+      cancel_url: `${origin}/user-profile?uid=${encodeURIComponent(creatorUid)}`,
+      metadata: { app: "felcin", kind: "subscription", buyerUid, creatorUid, tier },
+      payment_intent_data: {
         application_fee_amount: platformFee,
         transfer_data: { destination: creatorStripeId },
-      };
-    }
-
-    const session = await stripe.checkout.sessions.create(sessionParams);
+      },
+    });
     return NextResponse.json({ url: session.url });
-  } catch (e: unknown) {
-    const msg = e instanceof Error ? e.message : String(e);
-    return NextResponse.json({ error: msg }, { status: 500 });
+  } catch (e) {
+    return serverError("subscribe-checkout", e);
   }
 }

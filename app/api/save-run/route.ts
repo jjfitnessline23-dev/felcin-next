@@ -41,8 +41,8 @@ export async function POST(req: NextRequest) {
     });
 
     return NextResponse.json({ ok: true, id: ref.id, isDistancePR, isPacePR });
-  } catch (e: any) {
+  } catch (e: unknown) {
     console.error("[save-run]", e);
-    return NextResponse.json({ error: e.message }, { status: 500 });
+    return NextResponse.json({ error: "Something went wrong — please try again" }, { status: 500 });
   }
 }

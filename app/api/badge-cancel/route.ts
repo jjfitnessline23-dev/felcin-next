@@ -26,7 +26,7 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ ok: true });
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return NextResponse.json({ error: msg }, { status: 500 });
+    console.error("[badge-cancel]", err);
+    return NextResponse.json({ error: "Something went wrong — please try again" }, { status: 500 });
   }
 }

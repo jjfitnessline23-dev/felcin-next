@@ -47,8 +47,8 @@ export async function GET(req: NextRequest) {
         bestSpeed: bestCycleSpeed,
       },
     });
-  } catch (e: any) {
+  } catch (e: unknown) {
     console.error("[get-records]", e);
-    return NextResponse.json({ error: e.message }, { status: 500 });
+    return NextResponse.json({ error: "Something went wrong — please try again" }, { status: 500 });
   }
 }
