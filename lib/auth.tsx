@@ -9,6 +9,9 @@ import {
 import { doc, getDoc, setDoc } from "@/lib/db";
 import { auth, db, OWNER_UIDS } from "./firebase";
 import { deriveNameFromEmail } from "./nameUtils";
+import { getAuthToken } from "./authToken";
+
+export { getAuthToken, requireAuthToken, apiUrl, authHeaders } from "./authToken";
 
 interface AuthContextValue {
   user: User | null;
@@ -73,6 +76,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               phoneNumber: null,
               photoURL: null,
             })),
+            // The normalized object is NOT a firebase User, so it has no native
+            // getIdToken. Provide one that works on web (web SDK currentUser) and on
+            // Capacitor (native plugin) — callers across the app use user.getIdToken().
+            getIdToken: async (forceRefresh?: boolean) => {
+              const token = await getAuthToken(!!forceRefresh);
+              if (!token) throw new Error("Not signed in");
+              return token;
+            },
           } as unknown as User)
         : null;
 
@@ -92,14 +103,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             const profile = {
               displayName: u.displayName || deriveNameFromEmail(u.email || ""),
               photoURL: u.photoURL || "",
-              email: u.email || "",
             };
+            // Email is private: rules reject it on users/{uid} and the public profile,
+            // so it lives in users/{uid}/settings/private.
             // Referral capture: if this user arrived via an invite link (?ref=<uid> saved at
             // login), record who referred them on their OWN doc. First account creation only.
             let referredBy = "";
             try { const r = localStorage.getItem("felcin_ref") || ""; if (r && r !== u.uid) referredBy = r; } catch {}
             setDoc(doc(db, "users", u.uid), referredBy ? { ...profile, referredBy } : profile, { merge: true }).catch(() => {});
             setDoc(doc(db, "users", u.uid, "public", "profile"), profile, { merge: true }).catch(() => {});
+            setDoc(doc(db, "users", u.uid, "settings", "private"), { email: u.email || "" }, { merge: true }).catch(() => {});
             if (referredBy) { try { localStorage.removeItem("felcin_ref"); } catch {} }
           }
         } catch {

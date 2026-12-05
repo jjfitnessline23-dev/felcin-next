@@ -71,7 +71,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ url: session.url });
     }
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return NextResponse.json({ error: msg }, { status: 500 });
+    console.error("[badge-purchase]", err);
+    return NextResponse.json({ error: "Something went wrong — please try again" }, { status: 500 });
   }
 }

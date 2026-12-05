@@ -1,16 +1,18 @@
 export const dynamic = "force-dynamic";
+export const maxDuration = 120;
 import { NextRequest, NextResponse } from "next/server";
-import { verifyToken, getAdminApp } from "@/lib/firebaseAdmin";
 import type { firestore } from "firebase-admin";
+import { verifyToken, getAdminApp } from "@/lib/firebaseAdmin";
+import { deleteUserCascade } from "@/lib/deleteUserCascade";
+import { getStripe } from "@/lib/stripeServer";
 
-async function deleteCollection(col: firestore.CollectionReference) {
-  const snap = await col.get();
-  if (snap.empty) return;
-  const db = col.firestore;
+async function deleteDocs(docs: firestore.QueryDocumentSnapshot[]) {
+  if (!docs.length) return;
+  const db = docs[0].ref.firestore;
   const CHUNK = 400;
-  for (let i = 0; i < snap.docs.length; i += CHUNK) {
+  for (let i = 0; i < docs.length; i += CHUNK) {
     const batch = db.batch();
-    snap.docs.slice(i, i + CHUNK).forEach((d) => batch.delete(d.ref));
+    docs.slice(i, i + CHUNK).forEach((d) => batch.delete(d.ref));
     await batch.commit();
   }
 }
@@ -24,6 +26,36 @@ async function deleteStoragePrefix(bucket: any, prefix: string) {
   } catch {}
 }
 
+/**
+ * Cancel every recurring Stripe charge the user has (monthly badge, Premium) BEFORE
+ * their data — and with it the stored subscription ids — is deleted; otherwise a
+ * deleted account keeps getting billed. Creator "subscriptions" are one-off 30-day
+ * payments (no Stripe subscription), so there is nothing to cancel for those.
+ */
+async function cancelStripeSubscriptions(db: firestore.Firestore, uid: string): Promise<void> {
+  const [userSnap, premiumSnap] = await Promise.all([
+    db.doc(`users/${uid}`).get(),
+    db.doc(`users/${uid}/settings/premium`).get(),
+  ]);
+  const ids = new Set<string>(
+    [userSnap.data()?.badgeSubscriptionId, userSnap.data()?.premiumSubscriptionId, premiumSnap.data()?.subscriptionId]
+      .filter((x): x is string => typeof x === "string" && x.startsWith("sub_")),
+  );
+  if (!ids.size) return;
+  const stripe = getStripe();
+  for (const id of ids) {
+    try {
+      await stripe.subscriptions.cancel(id);
+    } catch (e: unknown) {
+      const err = e as { code?: string; statusCode?: number; message?: string };
+      // Already canceled / doesn't exist → fine. Anything else must abort the deletion
+      // so we don't delete the only record of a subscription that's still billing.
+      const gone = err?.code === "resource_missing" || err?.statusCode === 404 || /canceled/i.test(err?.message ?? "");
+      if (!gone) throw e;
+    }
+  }
+}
+
 export async function DELETE(req: NextRequest) {
   const uid = await verifyToken(req.headers.get("authorization"));
   if (!uid) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -33,73 +65,48 @@ export async function DELETE(req: NextRequest) {
 
   const db = app.firestore();
   const bucket = app.storage().bucket("felcin.firebasestorage.app");
-  const userRef = db.collection("users").doc(uid);
 
-  // User subcollections
-  await Promise.all([
-    deleteCollection(userRef.collection("followers")),
-    deleteCollection(userRef.collection("following")),
-    deleteCollection(userRef.collection("blocked")),
-    deleteCollection(userRef.collection("blockedBy")),
-    deleteCollection(userRef.collection("bookmarks")),
-    deleteCollection(userRef.collection("workoutLogs")),
-    deleteCollection(userRef.collection("moodLogs")),
-    deleteCollection(userRef.collection("progressPhotos")),
-    deleteCollection(userRef.collection("public")),
-  ]);
-
-  // Posts (with comments)
-  const postsSnap = await db.collection("posts").where("authorId", "==", uid).get();
-  await Promise.all(postsSnap.docs.map(async (d) => {
-    await deleteCollection(d.ref.collection("comments"));
-    await d.ref.delete();
-  }));
-
-  // Reels (with comments)
-  const reelsSnap = await db.collection("reels").where("authorId", "==", uid).get();
-  await Promise.all(reelsSnap.docs.map(async (d) => {
-    await deleteCollection(d.ref.collection("comments"));
-    await d.ref.delete();
-  }));
-
-  // Wills
-  const willsSnap = await db.collection("wills").where("authorId", "==", uid).get();
-  await Promise.all(willsSnap.docs.map((d) => d.ref.delete()));
-
-  // Capsules
-  const capsulesSnap = await db.collection("capsules").where("authorId", "==", uid).get();
-  await Promise.all(capsulesSnap.docs.map((d) => d.ref.delete()));
-
-  // Private chats — delete messages then the chat doc
-  const chatsSnap = await db.collection("chats").where("participants", "array-contains", uid).get();
-  await Promise.all(chatsSnap.docs.map(async (d) => {
-    await deleteCollection(d.ref.collection("messages"));
-    await d.ref.delete();
-  }));
-
-  // Notifications addressed to this user
-  const notifSnap = await db.collection("notifications").where("toUid", "==", uid).get();
-  if (!notifSnap.empty) {
-    const CHUNK = 400;
-    for (let i = 0; i < notifSnap.docs.length; i += CHUNK) {
-      const batch = db.batch();
-      notifSnap.docs.slice(i, i + CHUNK).forEach((d) => batch.delete(d.ref));
-      await batch.commit();
-    }
+  try {
+    // 1. Stop billing first.
+    if (process.env.STRIPE_SECRET_KEY) await cancelStripeSubscriptions(db, uid);
+  } catch (e) {
+    console.error("[delete-account] stripe cancel failed", uid, e);
+    return NextResponse.json({ error: "Couldn't cancel your subscriptions — please try again or contact support." }, { status: 502 });
   }
 
-  // Delete user doc
-  await userRef.delete();
+  try {
+    // 2. Authored content, follow edges (+ counter decrements on the other side), and
+    //    the users/{uid} doc with ALL its subcollections.
+    await deleteUserCascade(db, uid);
 
-  // Delete all Storage files
-  await Promise.all([
-    deleteStoragePrefix(bucket, `uploads/media/${uid}/`),
-    deleteStoragePrefix(bucket, `uploads/avatars/${uid}/`),
-    deleteStoragePrefix(bucket, `uploads/progress/${uid}/`),
-    deleteStoragePrefix(bucket, `watermarked/${uid}/`),
-    deleteStoragePrefix(bucket, `thumbnails/${uid}/`),
-    deleteStoragePrefix(bucket, `ads/${uid}/`),
-  ]);
+    // 3. Other top-level data owned by / addressed to the user.
+    const [wills, capsules, chats, notifs] = await Promise.all([
+      db.collection("wills").where("authorId", "==", uid).get(),
+      db.collection("capsules").where("authorId", "==", uid).get(),
+      db.collection("chats").where("participants", "array-contains", uid).get(),
+      db.collection("notifications").where("toUid", "==", uid).get(),
+    ]);
+    await deleteDocs([...wills.docs, ...capsules.docs, ...notifs.docs]);
+    for (const d of chats.docs) await db.recursiveDelete(d.ref);
 
-  return NextResponse.json({ ok: true });
+    // 4. Storage files.
+    await Promise.all([
+      deleteStoragePrefix(bucket, `uploads/media/${uid}/`),
+      deleteStoragePrefix(bucket, `uploads/avatars/${uid}/`),
+      deleteStoragePrefix(bucket, `uploads/progress/${uid}/`),
+      deleteStoragePrefix(bucket, `watermarked/${uid}/`),
+      deleteStoragePrefix(bucket, `thumbnails/${uid}/`),
+      deleteStoragePrefix(bucket, `ads/${uid}/`),
+    ]);
+
+    // 5. Finally the Firebase Auth account itself (the client can't: requires-recent-login).
+    await app.auth().deleteUser(uid).catch((e: { code?: string }) => {
+      if (e?.code !== "auth/user-not-found") throw e;
+    });
+
+    return NextResponse.json({ ok: true });
+  } catch (e) {
+    console.error("[delete-account]", uid, e);
+    return NextResponse.json({ error: "Account deletion failed — please try again." }, { status: 500 });
+  }
 }

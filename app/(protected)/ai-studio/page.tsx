@@ -2,13 +2,14 @@
 
 import { useState, useRef, useEffect } from "react";
 import { useRouter } from "next/navigation";
-import { auth, storage, db } from "@/lib/firebase";
+import { storage, db } from "@/lib/firebase";
 import { ref, uploadBytes, getDownloadURL } from "firebase/storage";
 import { doc, getDoc } from "firebase/firestore";
 import { useAuth } from "@/lib/auth";
 import { logError } from "@/lib/logError";
 import { assertMediaClean, NudityBlockedError } from "@/lib/moderateMedia";
 import PageHeader from "@/components/PageHeader";
+import { getAuthToken, apiUrl } from "@/lib/authToken";
 
 const STYLES = [
   { id: "anime",      label: "Anime",      emoji: "⛩️" },
@@ -65,11 +66,11 @@ export default function AIStudioPage() {
     setResult(null);
 
     try {
-      const token = await auth.currentUser?.getIdToken();
+      const token = await getAuthToken();
 
       if (file && !uploadedUrl) {
         try {
-          await assertMediaClean(file, async () => (await auth.currentUser?.getIdToken()) || "");
+          await assertMediaClean(file, async () => (await getAuthToken()) || "");
         } catch (e) {
           if (e instanceof NudityBlockedError) { setError(e.message); setLoading(false); return; }
         }
@@ -84,7 +85,7 @@ export default function AIStudioPage() {
         setUploadedUrl(mediaUrl);
       }
 
-      const res = await fetch("/api/ai-generate", {
+      const res = await fetch(apiUrl("/api/ai-generate"), {
         method: "POST",
         headers: { "Content-Type": "application/json", authorization: `Bearer ${token}` },
         body: JSON.stringify({ type: tab, imageUrl: tab === "image" ? mediaUrl : undefined, videoUrl: tab === "video" ? mediaUrl : undefined, prompt, style, strength }),

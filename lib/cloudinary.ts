@@ -1,6 +1,8 @@
 // Client-side helper: upload a file straight to Cloudinary using a server-signed
 // request, then return a delivery URL that auto-formats/optimizes for every device.
 
+import { apiUrl } from "./authToken";
+
 export interface CloudinaryResult {
   url: string;          // delivery URL with f_auto,q_auto (compatible everywhere)
   publicId: string;
@@ -13,7 +15,7 @@ export async function uploadToCloudinary(
   onProgress?: (pct: number) => void,
 ): Promise<CloudinaryResult> {
   const token = await getToken();
-  const signRes = await fetch("/api/cloudinary-sign", {
+  const signRes = await fetch(apiUrl("/api/cloudinary-sign"), {
     method: "POST",
     headers: { authorization: `Bearer ${token ?? ""}` },
   });

@@ -20,6 +20,7 @@ import { useStreak } from "@/hooks/useStreak";
 import { useUnreadCount } from "@/hooks/useUnreadCount";
 import { sanitizePost } from "@/lib/sanitize";
 import { primeEngagement } from "@/lib/engagementCache";
+import { apiUrl, authHeaders } from "@/lib/authToken";
 
 export interface Post {
   id: string; authorId: string; isStory?: boolean; authorName?: string; authorPhoto?: string;
@@ -191,7 +192,7 @@ export default function HomeClient({ initialPosts = [] }: { initialPosts?: Post[
     const sessionId = searchParams.get("boost_session_id");
     if (!sessionId || !user || processedBoostRef.current === sessionId) return;
     router.replace("/");
-    fetch(`/api/boost-verify?session_id=${encodeURIComponent(sessionId)}`)
+    authHeaders().then((headers) => fetch(apiUrl(`/api/boost-verify?session_id=${encodeURIComponent(sessionId)}`), { headers }))
       .then((r) => { if (r.ok) processedBoostRef.current = sessionId; })
       .catch(() => {});
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -201,7 +202,7 @@ export default function HomeClient({ initialPosts = [] }: { initialPosts?: Post[
     const sessionId = searchParams.get("premium_session_id");
     if (!sessionId || !user) return;
     router.replace("/");
-    fetch(`/api/premium-verify?session_id=${encodeURIComponent(sessionId)}`).catch(() => {});
+    authHeaders().then((headers) => fetch(apiUrl(`/api/premium-verify?session_id=${encodeURIComponent(sessionId)}`), { headers })).catch(() => {});
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams, user]);
 

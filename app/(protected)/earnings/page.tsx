@@ -7,10 +7,11 @@ import {
   query, orderBy, limit,
 } from "@/lib/db";
 import { getAggregateFromServer, sum } from "firebase/firestore";
-import { db, auth } from "@/lib/firebase";
+import { db } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth";
 import PageHeader from "@/components/PageHeader";
 import { ListSkeleton } from "@/components/SkeletonCard";
+import { getAuthToken, apiUrl } from "@/lib/authToken";
 
 const FUND_MONTHLY_VIEW_THRESHOLD = 100_000;
 const FUND_FOLLOWER_THRESHOLD = 10_000;
@@ -47,9 +48,9 @@ export default function EarningsPage() {
   useEffect(() => {
     if (!user) return;
     (async () => {
-      const token = await auth.currentUser?.getIdToken();
+      const token = await getAuthToken();
       if (!token) return;
-      const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL ?? ""}/api/creator-stripe-onboard?token=${encodeURIComponent(token)}`);
+      const res = await fetch(apiUrl(`/api/creator-stripe-onboard?token=${encodeURIComponent(token)}`));
       const data = await res.json().catch(() => ({}));
       if (data.connected && data.accountId) {
         setStripeAccountId(data.accountId);
@@ -124,9 +125,9 @@ export default function EarningsPage() {
     if (!user || connecting) return;
     setConnecting(true);
     try {
-      const token = await auth.currentUser?.getIdToken();
+      const token = await getAuthToken();
       if (!token) throw new Error("no token");
-      const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL ?? ""}/api/creator-stripe-onboard`, {
+      const res = await fetch(apiUrl(`/api/creator-stripe-onboard`), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ token, existingAccountId: stripeAccountId ?? undefined }),

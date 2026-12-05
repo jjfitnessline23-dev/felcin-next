@@ -13,6 +13,7 @@ import { db, OWNER_UIDS } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth";
 import { sendNotification } from "@/lib/notify";
 import { getEngagement, setEngagement, repostDocId } from "@/lib/engagementCache";
+import { apiUrl, authHeaders } from "@/lib/authToken";
 
 interface Post {
   id: string;
@@ -162,6 +163,30 @@ export default function PostCard({ post, onBlock, boostEnabled = true, bookmarke
 
   const isLocked = !ppvUnlocked && !!post.ppvPrice && post.authorId !== user?.uid;
 
+  // Has this viewer bought the post? {posts|reels}/{id}/ppvUnlocks/{uid} is written
+  // server-side (ppv-verify / Stripe webhook). On the Checkout redirect-back
+  // (?ppv_session_id=…&postId=<this post>) confirm the session first.
+  useEffect(() => {
+    if (!post.ppvPrice || !user?.uid || post.authorId === user.uid) return;
+    let cancelled = false;
+    const col = post.contentType === "reel" ? "reels" : "posts";
+    const checkUnlock = () => getDoc(doc(db, col, post.id, "ppvUnlocks", user.uid))
+      .then((s) => { if (!cancelled && s.exists()) setPpvUnlocked(true); })
+      .catch(() => {});
+    const qs = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+    const sessionId = qs?.get("ppv_session_id");
+    if (sessionId && qs?.get("postId") === post.id) {
+      authHeaders()
+        .then((headers) => fetch(apiUrl(`/api/ppv-verify?session_id=${encodeURIComponent(sessionId)}`), { headers }))
+        .then((r) => r.json()).then((d) => { if (!cancelled && d.ok) setPpvUnlocked(true); })
+        .catch(() => {})
+        .finally(checkUnlock);
+    } else {
+      checkUnlock();
+    }
+    return () => { cancelled = true; };
+  }, [post.ppvPrice, post.authorId, post.id, post.contentType, user?.uid]);
+
   // PPV media is kept OFF the public post doc. The real URL lives in a gated subcollection
   // (users/{author}/ppvMedia/{postId}) that Firestore rules let only the author or an
   // unlocked buyer read — so a locked viewer never receives the URL anywhere in the client.
@@ -186,9 +211,10 @@ export default function PostCard({ post, onBlock, boostEnabled = true, bookmarke
     try {
       const token = await user.getIdToken();
       const col = post.contentType === "reel" ? "reels" : "posts";
-      const res = await fetch("/api/ppv-checkout", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ postId: post.id, postCol: col, authorId: post.authorId, authorName: post.authorName, priceCents: post.ppvPrice, caption: post.caption, token }) });
+      const res = await fetch(apiUrl("/api/ppv-checkout"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ postId: post.id, postCol: col, authorId: post.authorId, authorName: post.authorName, priceCents: post.ppvPrice, caption: post.caption, token }) });
       const data = await res.json();
       if (data.url) window.location.href = data.url;
+      else if (data.alreadyUnlocked) setPpvUnlocked(true);
     } catch {}
     setPpvBuying(false);
   };
@@ -654,7 +680,7 @@ export default function PostCard({ post, onBlock, boostEnabled = true, bookmarke
     setBoosting(true);
     try {
       const token = await user.getIdToken();
-      const res = await fetch("/api/boost-checkout", {
+      const res = await fetch(apiUrl("/api/boost-checkout"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ postId: post.id, tier, token }),

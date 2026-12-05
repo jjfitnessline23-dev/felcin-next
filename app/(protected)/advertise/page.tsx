@@ -2,12 +2,13 @@
 
 import { useState, useEffect, useRef } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
-import { collection, addDoc, getDocs, query, where, orderBy, Timestamp } from "@/lib/db";
+import { collection, doc, getDoc, getDocs, query, where, orderBy } from "@/lib/db";
 import { ref, uploadBytesResumable, getDownloadURL } from "firebase/storage";
-import { db, storage, auth } from "@/lib/firebase";
+import { db, storage } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth";
 import { assertMediaClean, NudityBlockedError } from "@/lib/moderateMedia";
 import { ListSkeleton } from "@/components/SkeletonCard";
+import { getAuthToken, apiUrl, authHeaders } from "@/lib/authToken";
 
 const AD_TIERS = [
   { id: "starter", label: "Starter",  price: "$29",  impressions: "10,000",  days: 7,  color: "#635bff", features: ["10,000 impressions", "7-day campaign", "Image or video", "Click tracking"] },
@@ -53,8 +54,8 @@ export default function AdvertisePage() {
     if (!aiDesc.trim() || generatingCopy) return;
     setGeneratingCopy(true);
     try {
-      const token = await auth.currentUser?.getIdToken();
-      const res = await fetch("/api/ai-ad-copy", {
+      const token = await getAuthToken();
+      const res = await fetch(apiUrl("/api/ai-ad-copy"), {
         method: "POST",
         headers: { "Content-Type": "application/json", authorization: `Bearer ${token}` },
         body: JSON.stringify({ description: aiDesc.trim(), audience: aiAudience.trim(), goal: aiGoal.trim() }),
@@ -85,21 +86,18 @@ export default function AdvertisePage() {
     if (!sessionId || !user || processedRef.current === sessionId) return;
     processedRef.current = sessionId;
     router.replace("/advertise");
-    fetch(`/api/ad-verify?session_id=${encodeURIComponent(sessionId)}`)
+    // The ad doc is created SERVER-SIDE (ads/{sessionId}) by ad-verify / the Stripe
+    // webhook from the Checkout Session metadata — clients can't create ads.
+    authHeaders()
+      .then((headers) => fetch(apiUrl(`/api/ad-verify?session_id=${encodeURIComponent(sessionId)}`), { headers }))
       .then((r) => r.json())
       .then(async (data) => {
-        if (!data.ok) return;
-        const expiresAt = Timestamp.fromDate(new Date(Date.now() + data.days * 86400000));
-        const pub = await import("firebase/firestore").then(({ getDoc, doc }) => getDoc(doc(db, "users", user.uid, "public", "profile"))).catch(() => null);
-        const profile = pub?.exists() ? pub.data() : {};
-        const adDoc = await addDoc(collection(db, "ads"), {
-          advertiserId: user.uid, advertiserName: profile?.displayName || user.displayName || "Advertiser",
-          advertiserPhoto: profile?.photoURL || user.photoURL || "",
-          title: data.title, adBody: data.adBody, mediaUrl: data.mediaUrl, mediaType: data.mediaType, linkUrl: data.linkUrl,
-          tier: data.tier, impressionsTarget: data.impressions, impressions: 0, clicks: 0,
-          status: "active", amountPaid: data.amountPaid, stripeSessionId: data.sessionId, expiresAt, createdAt: Timestamp.now(),
-        });
-        setMyAds((prev) => [{ id: adDoc.id, title: data.title, tier: data.tier, impressions: 0, impressionsTarget: data.impressions, clicks: 0, status: "active", expiresAt: { seconds: Math.floor(Date.now() / 1000 + data.days * 86400) }, createdAt: { seconds: Math.floor(Date.now() / 1000) }, mediaUrl: data.mediaUrl, mediaType: data.mediaType }, ...prev]);
+        if (!data.ok) { showToast("We couldn't confirm your payment yet — refresh in a moment."); return; }
+        const snap = await getDoc(doc(db, "ads", data.adId)).catch(() => null);
+        if (snap?.exists()) {
+          const ad = { id: snap.id, ...(snap.data() as Omit<MyAd, "id">) };
+          setMyAds((prev) => [ad, ...prev.filter((a) => a.id !== ad.id)]);
+        }
         showToast("Ad is live! It will start appearing in feeds shortly.");
       }).catch(() => {});
   }, [searchParams, user, router]);
@@ -131,8 +129,9 @@ export default function AdvertisePage() {
     if (!linkUrl.trim()) { showToast("Add a link URL"); return; }
     setSubmitting(true);
     try {
-      const token = await auth.currentUser?.getIdToken();
-      const res = await fetch("/api/ad-checkout", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tier, title: title.trim(), adBody: adBody.trim(), mediaUrl, mediaType, linkUrl: linkUrl.trim(), token }) });
+      const token = await getAuthToken();
+      if (!token) { showToast("Please sign in again"); setSubmitting(false); return; }
+      const res = await fetch(apiUrl("/api/ad-checkout"), { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify({ tier, title: title.trim(), adBody: adBody.trim(), mediaUrl, mediaType, linkUrl: linkUrl.trim(), token }) });
       const data = await res.json();
       if (data.url) window.location.href = data.url;
       else { showToast(data.error || "Something went wrong"); setSubmitting(false); }

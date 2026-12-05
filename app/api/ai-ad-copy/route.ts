@@ -52,7 +52,8 @@ Rules:
       headline: result.headline.slice(0, 80),
       body: result.body.slice(0, 200),
     });
-  } catch (e: any) {
-    return NextResponse.json({ error: e.message }, { status: 500 });
+  } catch (e: unknown) {
+    console.error("[ai-ad-copy]", e);
+    return NextResponse.json({ error: "Something went wrong — please try again" }, { status: 500 });
   }
 }

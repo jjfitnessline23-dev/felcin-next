@@ -3,6 +3,7 @@ import { verifyToken, getCreatorStripeId, getCreatorFollowersCount, MONETIZATION
 import Stripe from "stripe";
 import { NextRequest, NextResponse } from "next/server";
 import { rateLimit } from "@/lib/rateLimit";
+import { serverError } from "@/lib/stripeServer";
 
 const PLATFORM_FEE_PCT = 30;
 
@@ -53,7 +54,7 @@ export async function POST(req: NextRequest) {
 
     const gift = GIFTS[giftType];
     if (!gift) return NextResponse.json({ error: "Invalid gift type" }, { status: 400 });
-    if (!streamId || !hostId || !token) return NextResponse.json({ error: "Missing fields" }, { status: 400 });
+    if (typeof streamId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(streamId) || !hostId || !token) return NextResponse.json({ error: "Missing fields" }, { status: 400 });
 
     const fromUid = await verifyToken(req.headers.get("authorization") ?? body?.token);
     if (!fromUid) return NextResponse.json({ error: "Invalid token" }, { status: 401 });
@@ -87,9 +88,9 @@ export async function POST(req: NextRequest) {
         quantity: 1,
       }],
       mode: "payment",
-      success_url: `https://felcin.com/live/${streamId}?gift_session_id={CHECKOUT_SESSION_ID}`,
+      success_url: `https://felcin.com/live/${encodeURIComponent(streamId)}?gift_session_id={CHECKOUT_SESSION_ID}`,
       cancel_url: `https://felcin.com/live/${streamId}`,
-      metadata: { app: "felcin",
+      metadata: { app: "felcin", kind: "gift",
         giftType,
         giftEmoji: gift.emoji,
         streamId,
@@ -105,7 +106,6 @@ export async function POST(req: NextRequest) {
     });
     return NextResponse.json({ url: session.url });
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return NextResponse.json({ error: msg }, { status: 500 });
+    return serverError("gift-checkout", err);
   }
 }

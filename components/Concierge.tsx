@@ -2,7 +2,8 @@
 
 import { useState, useRef, useEffect } from "react";
 import { useAuth } from "@/lib/auth";
-import { auth, OWNER_UIDS } from "@/lib/firebase";
+import { OWNER_UIDS } from "@/lib/firebase";
+import { getAuthToken, apiUrl } from "@/lib/authToken";
 
 // Felcin ADMIN assistant — floating in-app assistant for the owner/admins only.
 // Brand-green bubble bottom-right; talks to /api/concierge (server-side Claude, also
@@ -42,8 +43,8 @@ export default function Concierge() {
     setInput("");
     setBusy(true);
     try {
-      const token = await auth.currentUser?.getIdToken();
-      const resp = await fetch("/api/concierge", {
+      const token = await getAuthToken();
+      const resp = await fetch(apiUrl("/api/concierge"), {
         method: "POST",
         headers: { "Content-Type": "application/json", authorization: `Bearer ${token || ""}` },
         body: JSON.stringify({ messages: next, userEmail: user?.email || "" }),

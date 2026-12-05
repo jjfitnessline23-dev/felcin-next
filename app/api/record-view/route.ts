@@ -8,10 +8,13 @@
  * viewer only ever counts once per piece of content, and self-views never count.
  */
 export const dynamic = "force-dynamic";
-import { verifyToken, getAdminApp } from "@/lib/firebaseAdmin";
+import { getAdminApp } from "@/lib/firebaseAdmin";
 import { NextRequest, NextResponse } from "next/server";
 import { rateLimit } from "@/lib/rateLimit";
 import admin from "firebase-admin";
+
+const ACCOUNT_MIN_AGE_MS = 24 * 3600 * 1000;
+const MAX_VIEWS_PER_AUTHOR_PER_DAY = 50;
 
 export async function POST(req: NextRequest) {
   const body = await req.json().catch(() => null);
@@ -20,8 +23,15 @@ export async function POST(req: NextRequest) {
   const { contentId, contentType } = body;
   if (!contentId) return NextResponse.json({ error: "Missing contentId" }, { status: 400 });
 
-  const viewerUid = await verifyToken(req.headers.get("authorization") ?? body?.token);
-  if (!viewerUid) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const app = getAdminApp();
+  if (!app) return NextResponse.json({ error: "Server not configured" }, { status: 500 });
+
+  const authHeader = req.headers.get("authorization") ?? body?.token ?? "";
+  const idToken = String(authHeader).replace(/^Bearer /, "");
+  let decoded: admin.auth.DecodedIdToken;
+  try { decoded = await app.auth().verifyIdToken(idToken); }
+  catch { return NextResponse.json({ error: "Unauthorized" }, { status: 401 }); }
+  const viewerUid = decoded.uid;
 
   // Soft cap on how fast one account can register views (real users scroll fast, so
   // keep this generous — it only exists to blunt scripted abuse).
@@ -29,9 +39,17 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: true, throttled: true });
   }
 
-  const app = getAdminApp();
-  if (!app) return NextResponse.json({ error: "Server not configured" }, { status: 500 });
   const db = app.firestore();
+
+  // Views pay creators money (creator fund), so throwaway accounts don't count: the
+  // viewer must have a verified email OR an account older than 24h.
+  if (!decoded.email_verified) {
+    const created = await app.auth().getUser(viewerUid)
+      .then((u) => Date.parse(u.metadata.creationTime)).catch(() => NaN);
+    if (!(created && Date.now() - created >= ACCOUNT_MIN_AGE_MS)) {
+      return NextResponse.json({ ok: true, counted: false, reason: "new_account" });
+    }
+  }
 
   const col = contentType === "reel" ? "reels" : "posts";
   const contentRef = db.collection(col).doc(String(contentId));
@@ -52,6 +70,19 @@ export async function POST(req: NextRequest) {
   } catch {
     return NextResponse.json({ ok: true, counted: false });
   }
+
+  // Per viewer → author daily cap, so one account can't farm a creator's payout by
+  // opening hundreds of their posts.
+  const day = new Date().toISOString().slice(0, 10);
+  const capRef = db.doc(`viewCaps/${day}_${viewerUid}_${authorId}`);
+  const underCap = await db.runTransaction(async (tx) => {
+    const s = await tx.get(capRef);
+    const n = (s.data()?.count as number) ?? 0;
+    if (n >= MAX_VIEWS_PER_AUTHOR_PER_DAY) return false;
+    tx.set(capRef, { count: n + 1, day, viewerUid, authorId }, { merge: true });
+    return true;
+  }).catch(() => false);
+  if (!underCap) return NextResponse.json({ ok: true, counted: false, reason: "daily_cap" });
 
   const month = new Date().toISOString().slice(0, 7);
   await Promise.all([

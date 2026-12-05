@@ -6,8 +6,8 @@ import { db, OWNER_UIDS } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth";
 import { useSearchParams } from "next/navigation";
 import PageHeader from "@/components/PageHeader";
-import { auth } from "@/lib/firebase";
 import { usePurchasesAllowed } from "@/hooks/usePurchasesAllowed";
+import { getAuthToken, apiUrl } from "@/lib/authToken";
 
 const BADGES = [
   {
@@ -176,28 +176,30 @@ export default function BadgesPage() {
 
   useEffect(() => {
     const sessionId = searchParams.get("badge_session_id");
-    if (!sessionId) return;
+    // Wait for auth to restore after the Stripe redirect-back, else the verify 401s.
+    if (!sessionId || !user) return;
     (async () => {
-      const token = await auth.currentUser?.getIdToken();
-      fetch(`/api/badge-purchase-verify?session_id=${sessionId}`, { headers: { authorization: `Bearer ${token ?? ""}` } })
+      const token = await getAuthToken();
+      if (!token) return;
+      fetch(apiUrl(`/api/badge-purchase-verify?session_id=${sessionId}`), { headers: { authorization: `Bearer ${token ?? ""}` } })
         .then((r) => r.json())
         .then((d) => { if (d.ok) { setCurrentBadge(d.badgeId); showToast("Badge activated on your profile!"); } })
         .catch(() => {});
     })();
-  }, [searchParams]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams, user?.uid]);
 
   const purchaseBadge = async (badgeId: string) => {
     if (!user || buying) return;
     setBuying(badgeId);
     try {
-      const firebaseUser = auth.currentUser;
-      if (!firebaseUser) { showToast("Please log in to continue"); setBuying(null); return; }
-      const token = await firebaseUser.getIdToken(true);
+      const token = await getAuthToken(true);
+      if (!token) { showToast("Please log in to continue"); setBuying(null); return; }
       // Monthly badge subscription via hosted Stripe Checkout. We navigate the
       // current webview to Stripe and back (success_url returns to /badges with a
       // session id), which keeps the signed-in session on both web and the native
       // app shell — no separate browser, no re-login.
-      const res = await fetch("/api/badge-subscribe", {
+      const res = await fetch(apiUrl("/api/badge-subscribe"), {
         method: "POST",
         headers: { "Content-Type": "application/json", "authorization": `Bearer ${token}` },
         body: JSON.stringify({ badgeId }),
@@ -227,8 +229,8 @@ export default function BadgesPage() {
     if (!window.confirm("Cancel your badge subscription? Your badge stays active until the end of the current billing period.")) return;
     setCancelling(true);
     try {
-      const token = await auth.currentUser?.getIdToken(true);
-      const res = await fetch("/api/badge-cancel", { method: "POST", headers: { authorization: `Bearer ${token ?? ""}` } });
+      const token = await getAuthToken(true);
+      const res = await fetch(apiUrl("/api/badge-cancel"), { method: "POST", headers: { authorization: `Bearer ${token ?? ""}` } });
       const data = await res.json().catch(() => ({}));
       showToast(res.ok ? "Badge subscription cancelled — active until period end." : (data.error || "Could not cancel — try again"));
     } catch {

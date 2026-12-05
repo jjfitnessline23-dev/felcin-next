@@ -71,6 +71,7 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ ok: true, sent });
   } catch (e: unknown) {
-    return NextResponse.json({ ok: false, error: String(e) });
+    console.error("[notify-live]", e);
+    return NextResponse.json({ ok: false, error: "Notification failed" });
   }
 }

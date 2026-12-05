@@ -3,6 +3,7 @@ import { verifyToken, getCreatorStripeId, getCreatorFollowersCount, MONETIZATION
 import Stripe from "stripe";
 import { NextRequest, NextResponse } from "next/server";
 import { rateLimit } from "@/lib/rateLimit";
+import { serverError } from "@/lib/stripeServer";
 
 const PLATFORM_FEE_PCT = 20;
 
@@ -33,16 +34,15 @@ export async function POST(req: NextRequest) {
 
     const session = await stripe.checkout.sessions.create({
       payment_method_types: ["card"],
-      line_items: [{ price_data: { currency: "usd", product_data: { name: `Tip for ${creatorName}`, description: "Sent on Felcin" }, unit_amount: amountCents }, quantity: 1 }],
+      line_items: [{ price_data: { currency: "usd", product_data: { name: `Tip for ${String(creatorName || "creator").slice(0, 100)}`, description: "Sent on Felcin" }, unit_amount: amountCents }, quantity: 1 }],
       mode: "payment",
-      success_url: `https://felcin.com/user-profile?uid=${creatorUid}&tip_session_id={CHECKOUT_SESSION_ID}`,
-      cancel_url: `https://felcin.com/user-profile?uid=${creatorUid}`,
-      metadata: { app: "felcin", creatorUid, fromUid, amountCents: String(amountCents), creatorShare: String(amountCents - platformFee) },
+      success_url: `https://felcin.com/user-profile?uid=${encodeURIComponent(creatorUid)}&tip_session_id={CHECKOUT_SESSION_ID}`,
+      cancel_url: `https://felcin.com/user-profile?uid=${encodeURIComponent(creatorUid)}`,
+      metadata: { app: "felcin", kind: "tip", creatorUid, fromUid, amountCents: String(amountCents), creatorShare: String(amountCents - platformFee) },
       payment_intent_data: { application_fee_amount: platformFee, transfer_data: { destination: creatorStripeId } },
     });
     return NextResponse.json({ url: session.url });
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return NextResponse.json({ error: msg }, { status: 500 });
+    return serverError("tip-checkout", err);
   }
 }

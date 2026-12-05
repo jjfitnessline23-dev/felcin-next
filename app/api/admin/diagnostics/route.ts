@@ -567,12 +567,19 @@ async function checkDataIntegrity() {
       const profSnap = await profRef.get();
       if (!profSnap.exists) {
         missingProfile++;
-        // Auto-repair: copy displayName/photoURL/email from root doc
+        // Auto-repair: copy displayName/photoURL from root doc. Email is private — it
+        // never goes on the public profile; make sure settings/private has it instead
+        // (legacy root `email`, else Firebase Auth).
         const root = userDoc.data();
+        const privRef = db.collection("users").doc(userDoc.id).collection("settings").doc("private");
+        const privSnap = await privRef.get().catch(() => null);
+        if (!privSnap?.data()?.email) {
+          const email = root.email || (await app.auth().getUser(userDoc.id).then((u) => u.email || "").catch(() => ""));
+          if (email) await privRef.set({ email }, { merge: true }).catch(() => {});
+        }
         await profRef.set({
           displayName: root.displayName || "",
           photoURL:    root.photoURL    || "",
-          email:       root.email       || "",
           ...(root.badge     ? { badge:     root.badge     } : {}),
           ...(root.verified  ? { verified:  root.verified  } : {}),
         }, { merge: true }).catch(() => {});

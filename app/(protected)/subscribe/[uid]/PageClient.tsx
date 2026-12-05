@@ -2,11 +2,12 @@
 
 import { useState, useEffect, useRef } from "react";
 import { useParams, useSearchParams, useRouter } from "next/navigation";
-import { doc, getDoc, setDoc, Timestamp } from "@/lib/db";
-import { db, auth } from "@/lib/firebase";
+import { doc, getDoc } from "@/lib/db";
+import { db } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth";
 import Link from "next/link";
 import InAppPaymentModal from "@/components/InAppPaymentModal";
+import { getAuthToken, apiUrl, authHeaders } from "@/lib/authToken";
 
 interface CreatorProfile { displayName?: string; photoURL?: string; followersCount?: number; bio?: string; }
 
@@ -49,15 +50,12 @@ export default function SubscribePage() {
     if (!sessionId || !user || processedSubSessionRef.current === sessionId) return;
     processedSubSessionRef.current = sessionId;
     router.replace(`/subscribe/${creatorUid}`);
-    fetch(`${process.env.NEXT_PUBLIC_API_URL ?? ""}/api/subscribe-verify?session_id=${encodeURIComponent(sessionId)}`)
+    authHeaders().then((headers) => fetch(apiUrl(`/api/subscribe-verify?session_id=${encodeURIComponent(sessionId)}`), { headers }))
       .then((r) => r.json()).then(async (data) => {
         if (!data.ok || !user) return;
-        const expiresAt = Timestamp.fromDate(new Date(Date.now() + 30 * 86400000));
-        await setDoc(doc(db, "users", user.uid, "subscriptions", data.creatorUid), {
-          creatorUid: data.creatorUid, tier: data.tier, expiresAt, amountCents: data.amountCents,
-          purchasedAt: Timestamp.now(),
-        }, { merge: true }).catch(() => {});
-        // Earnings are written server-side by the Stripe webhook now (reliable + unforgeable).
+        // The subscription docs + creator earnings are written server-side (verify route
+        // + Stripe webhook, idempotent). Just reflect it locally.
+        setCurrentSub({ tier: data.tier, expiresAt: { seconds: Math.floor(Date.now() / 1000) + 30 * 86400 } });
         setSuccess(true);
       }).catch(() => {});
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -67,8 +65,8 @@ export default function SubscribePage() {
     if (!user || subscribing) return;
     setSubscribing(tierId);
     try {
-      const token = await auth.currentUser?.getIdToken(); if (!token) throw new Error("no token");
-      const res = await fetch("/api/subscribe-payment-intent", {
+      const token = await getAuthToken(); if (!token) throw new Error("no token");
+      const res = await fetch(apiUrl("/api/subscribe-payment-intent"), {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ tier: tierId, creatorUid, creatorName: profile?.displayName || "Creator", token }),
       });
@@ -163,20 +161,15 @@ export default function SubscribePage() {
           subtitle={`Supporting ${profile?.displayName || "Creator"} · Secured by Stripe`}
           buttonLabel={`Pay $${(subPayment.amount / 100).toFixed(2)}`}
           onClose={() => setSubPayment(null)}
-          onSuccess={async (paymentIntentId) => {
+          onSuccess={async () => {
             const activeTier = subPayment.tier;
             setSubPayment(null);
             if (!user) return;
-            // Verify on server and write subscription to Firestore
-            try {
-              const expiresAt = new Date(Date.now() + 30 * 86400000);
-              await setDoc(doc(db, "users", user.uid, "subscriptions", creatorUid), {
-                creatorUid, tier: activeTier, expiresAt,
-                amountCents: subPayment.amount, purchasedAt: new Date(), paymentIntentId,
-              }, { merge: true });
-              // Earnings are written server-side by the Stripe webhook now (reliable + unforgeable).
-              setSuccess(true);
-            } catch {}
+            // The subscription docs + creator earnings are written server-side by the
+            // Stripe webhook (payment_intent.succeeded, idempotent on the PI id) — a client
+            // write here would be forgeable. Reflect it locally.
+            setCurrentSub({ tier: activeTier, expiresAt: { seconds: Math.floor(Date.now() / 1000) + 30 * 86400 } });
+            setSuccess(true);
           }}
         />
       )}
