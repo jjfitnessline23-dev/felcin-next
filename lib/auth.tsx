@@ -9,6 +9,9 @@ import {
 import { doc, getDoc, setDoc } from "@/lib/db";
 import { auth, db, OWNER_UIDS } from "./firebase";
 import { deriveNameFromEmail } from "./nameUtils";
+import { getAuthToken } from "./authToken";
+
+export { getAuthToken, requireAuthToken, apiUrl, authHeaders } from "./authToken";
 
 interface AuthContextValue {
   user: User | null;
@@ -73,6 +76,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               phoneNumber: null,
               photoURL: null,
             })),
+            // The normalized object is NOT a firebase User, so it has no native
+            // getIdToken. Provide one that works on web (web SDK currentUser) and on
+            // Capacitor (native plugin) — callers across the app use user.getIdToken().
+            getIdToken: async (forceRefresh?: boolean) => {
+              const token = await getAuthToken(!!forceRefresh);
+              if (!token) throw new Error("Not signed in");
+              return token;
+            },
           } as unknown as User)
         : null;
 

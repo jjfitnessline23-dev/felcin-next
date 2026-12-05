@@ -4,10 +4,15 @@
 // the browser, sends it to /api/moderate-image, and throws NudityBlockedError when
 // the media contains disallowed nudity so the caller can abort and show a message.
 //
-// It fails OPEN on any inspection/network problem (unsupported format, decode
-// failure, API outage) — the server-side moderation cron is the backstop that
-// catches anything that slips through here. It NEVER fails open on an explicit
+// It fails OPEN on inspection/infrastructure problems (unsupported format, decode
+// failure, API outage/5xx) — the server-side moderation cron is the backstop that
+// catches anything that slips through here. It fails CLOSED when the caller can't
+// produce an auth token (or the server rejects it with 401): previously a missing
+// token silently skipped the check entirely, which on native (where token lookup
+// was broken) meant nothing was ever inspected. It NEVER fails open on an explicit
 // "blocked" verdict.
+
+import { apiUrl } from "./authToken";
 
 export class NudityBlockedError extends Error {
   constructor(message: string) {
@@ -16,8 +21,21 @@ export class NudityBlockedError extends Error {
   }
 }
 
+// Thrown when the media couldn't be checked because the user isn't authenticated.
+// Subclasses NudityBlockedError so every existing `instanceof NudityBlockedError`
+// caller aborts the upload and shows the message instead of proceeding unchecked.
+export class MediaCheckAuthError extends NudityBlockedError {
+  constructor(message = AUTH_MESSAGE) {
+    super(message);
+    this.name = "MediaCheckAuthError";
+  }
+}
+
 const DEFAULT_MESSAGE =
   "This media appears to contain nudity or sexual content, which isn't allowed on Felcin. Please choose different media.";
+
+const AUTH_MESSAGE =
+  "We couldn't verify your sign-in to check this media. Please sign in again and retry.";
 
 const IMAGE_RE = /\.(jpe?g|png|webp|gif|bmp|heic|heif)$/i;
 const VIDEO_RE = /\.(mp4|mov|avi|webm|mkv|m4v|3gp|hevc|ts|mts|wmv|flv)$/i;
@@ -146,18 +164,20 @@ export async function assertMediaClean(file: File, getToken: () => Promise<strin
 
   let token = "";
   try {
-    token = await getToken();
+    token = (await getToken()) || "";
   } catch {
-    return; // no auth token → fail open (server would 401 anyway)
+    token = "";
   }
+  // No token → fail CLOSED: an authenticated upload we can't check must not proceed.
+  if (!token) throw new MediaCheckAuthError();
 
   let res: Response | null = null;
   try {
-    res = await fetch("/api/moderate-image", {
+    res = await fetch(apiUrl("/api/moderate-image"), {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        Authorization: `Bearer ${token}`,
       },
       body: JSON.stringify({ images }),
     });
@@ -165,7 +185,8 @@ export async function assertMediaClean(file: File, getToken: () => Promise<strin
     return; // network error → fail open, cron backstops
   }
 
-  if (!res || !res.ok) return; // 401/429/5xx → fail open
+  if (res.status === 401 || res.status === 403) throw new MediaCheckAuthError(); // bad/expired token → fail closed
+  if (!res.ok) return; // 429/5xx → fail open (cron backstops)
 
   let data: { blocked?: boolean; reason?: string } | null = null;
   try {
