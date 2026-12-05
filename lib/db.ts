@@ -256,6 +256,13 @@ export function startAfter(snapshot: unknown) {
   return { __cap: "startAfter" as const, snapshot };
 }
 
+// Field path for querying by document id, e.g. where(documentId(), "in", ids).
+// The native plugin addresses it as the reserved "__name__" field.
+export function documentId(): string {
+  if (!IS_CAP) return fs.documentId() as unknown as string;
+  return "__name__";
+}
+
 export function or(...constraints: unknown[]) {
   if (!IS_CAP) return fs.or(...(constraints as Parameters<typeof fs.or>));
   return { __cap: "or" as const, constraints: constraints as CapConstraint[] };

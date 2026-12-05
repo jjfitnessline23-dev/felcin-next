@@ -19,6 +19,7 @@ import StreakChip from "@/components/StreakChip";
 import { useStreak } from "@/hooks/useStreak";
 import { useUnreadCount } from "@/hooks/useUnreadCount";
 import { sanitizePost } from "@/lib/sanitize";
+import { primeEngagement } from "@/lib/engagementCache";
 
 export interface Post {
   id: string; authorId: string; isStory?: boolean; authorName?: string; authorPhoto?: string;
@@ -363,6 +364,11 @@ export default function HomeClient({ initialPosts = [] }: { initialPosts?: Post[
     brand: { icon: "business", color: "#94a3b8" }, elite: { icon: "diamond", color: "#f472b6" },
   };
   const activeBadge = userBadge ? badgeIcons[userBadge] : null;
+
+  // Batch each card's bookmark/repost lookups into a few `in` queries. Called during
+  // render (idempotent: already-cached or in-flight ids are skipped) so the batch is
+  // registered before the PostCards' own effects run and fall back to per-card reads.
+  if (user?.uid) primeEngagement(user.uid, (tab === "foryou" ? posts : followingPosts).map((p) => p.id));
 
   return (
     <div className="max-w-xl mx-auto pb-10">

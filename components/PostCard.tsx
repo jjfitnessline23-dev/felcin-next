@@ -12,6 +12,7 @@ import {
 import { db, OWNER_UIDS } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth";
 import { sendNotification } from "@/lib/notify";
+import { getEngagement, setEngagement, repostDocId } from "@/lib/engagementCache";
 
 interface Post {
   id: string;
@@ -120,7 +121,11 @@ async function buildWatermarkCanvas(cw: number, ch: number): Promise<HTMLCanvasE
   return wm;
 }
 
-export default function PostCard({ post, onBlock, boostEnabled = true }: { post: Post; onBlock?: (uid: string) => void; boostEnabled?: boolean }) {
+export default function PostCard({ post, onBlock, boostEnabled = true, bookmarked: bookmarkedProp }: {
+  post: Post; onBlock?: (uid: string) => void; boostEnabled?: boolean;
+  /** Known bookmark state from the parent (e.g. a batched lookup); skips the per-card read. */
+  bookmarked?: boolean;
+}) {
   const { user } = useAuth();
   const [liked, setLiked] = useState(Array.isArray(post.likedBy) && post.likedBy.includes(user?.uid || ""));
   const [likeCount, setLikeCount] = useState(typeof post.likes === "number" ? post.likes : 0);
@@ -131,7 +136,7 @@ export default function PostCard({ post, onBlock, boostEnabled = true }: { post:
   const [imgLoaded, setImgLoaded] = useState(false);
   const [videoMuted, setVideoMuted] = useState(true);
   const [liking, setLiking] = useState(false);
-  const [bookmarked, setBookmarked] = useState(false);
+  const [bookmarked, setBookmarked] = useState(bookmarkedProp ?? false);
   const [bookmarking, setBookmarking] = useState(false);
   const [dotMenu, setDotMenu] = useState(false);
   const [reportModal, setReportModal] = useState(false);
@@ -143,6 +148,13 @@ export default function PostCard({ post, onBlock, boostEnabled = true }: { post:
   const [vidBlob, setVidBlob] = useState<Blob | null>(null);
   const [vidReady, setVidReady] = useState(false);
   const [savedToast, setSavedToast] = useState(false);
+  const [errorToast, setErrorToast] = useState<string | null>(null);
+  const showError = (msg: string) => setErrorToast(msg);
+  useEffect(() => {
+    if (!errorToast) return;
+    const t = setTimeout(() => setErrorToast(null), 3000);
+    return () => clearTimeout(t);
+  }, [errorToast]);
   const [imgLightbox, setImgLightbox] = useState(false);
   const [videoLightbox, setVideoLightbox] = useState(false);
   const [ppvUnlocked, setPpvUnlocked] = useState(false);
@@ -318,10 +330,23 @@ export default function PostCard({ post, onBlock, boostEnabled = true }: { post:
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [post.id, user?.uid, post.likedBy, post.likes]);
 
+  // Bookmark + repost state: parent-provided prop → shared cache / batched prime →
+  // single getDoc fallback (see lib/engagementCache).
   useEffect(() => {
     if (!user) return;
-    getDoc(doc(db, "users", user.uid, "bookmarks", post.id)).then((snap) => setBookmarked(snap.exists()));
-  }, [user, post.id]);
+    let cancelled = false;
+    if (bookmarkedProp !== undefined) {
+      // State was initialised from the prop; just share it with the cache.
+      setEngagement("bookmark", user.uid, post.id, bookmarkedProp);
+    } else {
+      getEngagement("bookmark", user.uid, post.id).then((v) => { if (!cancelled) setBookmarked(v); }).catch(() => {});
+    }
+    if (!post.isRepost) {
+      getEngagement("repost", user.uid, post.id).then((v) => { if (!cancelled && v) setReposted(true); }).catch(() => {});
+    }
+    return () => { cancelled = true; };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.uid, post.id, bookmarkedProp]);
 
   const videoRef = useRef<HTMLVideoElement>(null);
   useEffect(() => {
@@ -467,7 +492,8 @@ export default function PostCard({ post, onBlock, boostEnabled = true }: { post:
     try {
       if (newBookmarked) await setDoc(ref, { savedAt: serverTimestamp(), postId: post.id });
       else await deleteDoc(ref);
-    } catch { setBookmarked(!newBookmarked); }
+      setEngagement("bookmark", user.uid, post.id, newBookmarked);
+    } catch { setBookmarked(!newBookmarked); showError("Couldn't update bookmark"); }
     setBookmarking(false);
   };
 
@@ -562,7 +588,10 @@ export default function PostCard({ post, onBlock, boostEnabled = true }: { post:
         createdAt: serverTimestamp(),
         status: "pending",
       });
-    } catch {}
+    } catch {
+      showError("Couldn't send report. Please try again.");
+      return;
+    }
     setReportDone(true);
   };
 
@@ -571,7 +600,12 @@ export default function PostCard({ post, onBlock, boostEnabled = true }: { post:
     if (!confirm("Delete this post?")) return;
     setDotMenu(false);
     const col = post.contentType === "reel" ? "reels" : "posts";
-    await deleteDoc(doc(db, col, post.id)).catch(() => {});
+    try {
+      await deleteDoc(doc(db, col, post.id));
+    } catch {
+      showError("Couldn't delete post. Please try again.");
+      return;
+    }
     setDeleted(true);
   };
 
@@ -580,7 +614,15 @@ export default function PostCard({ post, onBlock, boostEnabled = true }: { post:
     if (reposting || reposted || post.isRepost) return;
     setReposting(true);
     try {
-      await addDoc(collection(db, "posts"), {
+      // Deterministic id so repeated taps / devices can never create duplicate reposts.
+      const repostRef = doc(db, "posts", repostDocId(user.uid, post.id));
+      if ((await getDoc(repostRef)).exists()) {
+        setReposted(true);
+        setEngagement("repost", user.uid, post.id, true);
+        setReposting(false);
+        return;
+      }
+      await setDoc(repostRef, {
         authorId: user.uid,
         authorName: user.displayName || "User",
         authorPhoto: user.photoURL || null,
@@ -596,11 +638,14 @@ export default function PostCard({ post, onBlock, boostEnabled = true }: { post:
       });
       await updateDoc(doc(db, post.contentType === "reel" ? "reels" : "posts", post.id), { repostCount: increment(1) });
       setReposted(true);
+      setEngagement("repost", user.uid, post.id, true);
       setRepostCount((c) => c + 1);
       if (post.authorId !== user.uid) {
         sendNotification({ recipientUid: post.authorId, type: "repost", senderName: user.displayName || "Someone", senderId: user.uid, postId: post.id });
       }
-    } catch {}
+    } catch {
+      showError("Couldn't repost. Please try again.");
+    }
     setReposting(false);
   };
 
@@ -623,10 +668,15 @@ export default function PostCard({ post, onBlock, boostEnabled = true }: { post:
   const handleBlock = async () => {
     if (!user || user.uid === post.authorId) return;
     setDotMenu(false);
-    await Promise.all([
-      setDoc(doc(db, "users", user.uid, "blocked", post.authorId), { blockedAt: serverTimestamp() }),
-      setDoc(doc(db, "users", post.authorId, "blockedBy", user.uid), { blockedAt: serverTimestamp() }),
-    ]).catch(() => {});
+    try {
+      await Promise.all([
+        setDoc(doc(db, "users", user.uid, "blocked", post.authorId), { blockedAt: serverTimestamp() }),
+        setDoc(doc(db, "users", post.authorId, "blockedBy", user.uid), { blockedAt: serverTimestamp() }),
+      ]);
+    } catch {
+      showError("Couldn't block this user. Please try again.");
+      return;
+    }
     await addDoc(collection(db, "reports"), {
       type: "block",
       blockedUid: post.authorId,
@@ -648,6 +698,14 @@ export default function PostCard({ post, onBlock, boostEnabled = true }: { post:
       <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-[9999] px-4 py-2.5 rounded-full text-sm font-semibold pointer-events-none"
         style={{ background: "rgba(255,255,255,0.12)", backdropFilter: "blur(12px)", color: "#fff", border: "1px solid rgba(255,255,255,0.15)" }}>
         Link copied
+      </div>,
+      document.body
+    )}
+    {/* Error toast */}
+    {errorToast && mounted && createPortal(
+      <div role="alert" className="fixed bottom-24 left-1/2 -translate-x-1/2 z-[9999] px-4 py-2.5 rounded-full text-sm font-semibold pointer-events-none"
+        style={{ background: "rgba(239,68,68,0.9)", backdropFilter: "blur(12px)", color: "#fff", border: "1px solid rgba(255,255,255,0.15)" }}>
+        {errorToast}
       </div>,
       document.body
     )}
