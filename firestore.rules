@@ -132,16 +132,12 @@ service cloud.firestore {
               'verified', 'stripeAccountId', 'role', 'admin', 'isAdmin'];
     }
 
-    // 'email' is private: current builds write it only to users/{uid}/settings/private.
-    // TEMPORARY compatibility for already-installed native builds, whose onboarding still
-    // writes the caller's own email onto users/{uid} and public/profile: allow it only
-    // if it is empty or equals the signed-in user's own email. The hourly
-    // /api/cron/strip-public-emails job moves any such value to settings/private and
-    // deletes it. Remove once the updated native builds are the minimum version.
+    // 'email' is private: it lives only in users/{uid}/settings/private. Clients may
+    // remove a stray email from a readable doc but never set one. (The native apps load
+    // https://www.felcin.com, so every client runs the current web code.)
     function emailWriteOk() {
       return !changedKeys().hasAny(['email'])
-          || request.resource.data.get('email', '') == ''
-          || request.resource.data.get('email', '') == request.auth.token.get('email', '');
+          || request.resource.data.get('email', '') == '';
     }
 
     // Free, self-selectable emoji badges (profile-settings). Paid badge ids

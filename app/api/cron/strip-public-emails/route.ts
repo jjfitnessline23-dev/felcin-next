@@ -4,9 +4,9 @@ import { NextRequest, NextResponse } from "next/server";
 import admin from "firebase-admin";
 
 // Hourly privacy sweep. Emails belong in users/{uid}/settings/private only.
-// Already-installed native builds still write the user's own email onto
-// users/{uid} and users/{uid}/public/profile (the public profile is world-readable),
-// and the rules temporarily tolerate that (see emailWriteOk in firestore.rules).
+// Older client code wrote the user's own email onto
+// users/{uid} and users/{uid}/public/profile (the public profile is world-readable).
+// The rules now forbid that (see emailWriteOk in firestore.rules).
 // This job moves any such email into settings/private and deletes the readable copies.
 
 function getAdmin() {
@@ -72,6 +72,7 @@ async function sweep(): Promise<{ body: Record<string, unknown>; status: number 
 export async function GET(req: NextRequest) {
   if (!authorized(req)) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const r = await sweep();
+  console.log("strip-public-emails", JSON.stringify(r.body));
   return NextResponse.json(r.body, { status: r.status });
 }
 
