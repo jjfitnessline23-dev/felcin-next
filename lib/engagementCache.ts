@@ -7,7 +7,8 @@
 // PostCard then reads from the cache, awaits an in-flight prime, or falls back to a
 // single getDoc when nothing primed it.
 
-import { collection, query, where, getDocs, getDoc, doc, documentId } from "@/lib/db";
+import { collection, query, where, getDocs, getDoc, doc } from "@/lib/db";
+import { documentId } from "@/lib/dbExtras";
 import { db } from "@/lib/firebase";
 
 const IS_CAP = process.env.NEXT_PUBLIC_CAPACITOR_BUILD === "true";

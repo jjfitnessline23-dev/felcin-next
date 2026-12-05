@@ -256,13 +256,6 @@ export function startAfter(snapshot: unknown) {
   return { __cap: "startAfter" as const, snapshot };
 }
 
-// Field path for querying by document id, e.g. where(documentId(), "in", ids).
-// The native plugin addresses it as the reserved "__name__" field.
-export function documentId(): string {
-  if (!IS_CAP) return fs.documentId() as unknown as string;
-  return "__name__";
-}
-
 export function or(...constraints: unknown[]) {
   if (!IS_CAP) return fs.or(...(constraints as Parameters<typeof fs.or>));
   return { __cap: "or" as const, constraints: constraints as CapConstraint[] };
@@ -313,26 +306,6 @@ export async function getDocs(queryOrRef: unknown): Promise<QuerySnap> {
   }
   const docs = snapshots.map(s => makeSnap(s, `${q.__capPath}/${s.id}`));
   return { docs, empty: docs.length === 0, size: docs.length, forEach: (fn: (d: QueryDocumentSnapshot) => void) => docs.forEach(fn) };
-}
-
-// Server-side count aggregation (1 read per 1000 docs counted instead of 1 per doc).
-// Returns the same shape as Firebase: snap.data().count.
-export async function getCountFromServer(queryOrRef: unknown): Promise<{ data: () => { count: number } }> {
-  if (!IS_CAP) {
-    const r = await fs.getCountFromServer(queryOrRef as Parameters<typeof fs.getCountFromServer>[0]);
-    const count = r.data().count;
-    return { data: () => ({ count }) };
-  }
-  const q = queryOrRef as CapQuery;
-  // The native plugin's count only accepts a plain collection path — fall back to
-  // a regular read for filtered queries or collection groups.
-  if ((q.__capConstraints && q.__capConstraints.length > 0) || q.__capIsGroup) {
-    const s = await getDocs(queryOrRef);
-    return { data: () => ({ count: s.size }) };
-  }
-  const { FirebaseFirestore } = await import("@capacitor-firebase/firestore");
-  const r = await FirebaseFirestore.getCountFromServer({ reference: q.__capPath });
-  return { data: () => ({ count: r.count }) };
 }
 
 // ─── Document writes ──────────────────────────────────────────────────────────

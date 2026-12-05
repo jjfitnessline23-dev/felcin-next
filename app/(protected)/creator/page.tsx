@@ -4,7 +4,7 @@ import { useState, useRef, useCallback, useEffect, useLayoutEffect } from "react
 import { uploadToCloudinary } from "@/lib/cloudinary";
 import { Capacitor } from "@capacitor/core";
 import { useRouter, useSearchParams } from "next/navigation";
-import { collection, addDoc, setDoc, deleteDoc, serverTimestamp, Timestamp, getDocs, getDoc, doc, limit, query, where } from "@/lib/db";
+import { collection, addDoc, setDoc, deleteDoc, serverTimestamp, Timestamp, getDocs, getDoc, doc, limit, query } from "@/lib/db";
 import { ref, uploadBytesResumable, getDownloadURL } from "firebase/storage";
 import { db, storage } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth";
@@ -81,6 +81,7 @@ export default function CreatorPage() {
   const [collabSearch, setCollabSearch] = useState("");
   const [collabResults, setCollabResults] = useState<CollabUser[]>([]);
   const [showCollabSearch, setShowCollabSearch] = useState(false);
+  const [allUsers, setAllUsers] = useState<CollabUser[] | null>(null);
   const publishingRef = useRef(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const openMediaPickerRef = useRef<(() => void) | undefined>(undefined);
@@ -93,40 +94,24 @@ export default function CreatorPage() {
     setReady(true);
   }, []);
 
-  // Collab search: server-side prefix queries (same `users` collection the Explore
-  // people search uses) — on the lowercase-enforced `username`, plus displayName in a
-  // few case variants — instead of downloading the first 200 users and filtering.
   useEffect(() => {
-    const term = collabSearch.trim().replace(/^@/, "");
-    if (!term) { setCollabResults([]); return; }
-    let cancelled = false;
+    if (!collabSearch.trim()) { setCollabResults([]); return; }
     const load = async () => {
-      const END = "";
-      const lower = term.toLowerCase();
-      const cap = term.charAt(0).toUpperCase() + term.slice(1).toLowerCase();
-      const nameVariants = Array.from(new Set([term, lower, cap]));
-      try {
-        const snaps = await Promise.all([
-          getDocs(query(collection(db, "users"), where("username", ">=", lower), where("username", "<=", lower + END), limit(20))),
-          ...nameVariants.map((v) => getDocs(query(collection(db, "users"), where("displayName", ">=", v), where("displayName", "<=", v + END), limit(20)))),
-        ]);
-        if (cancelled) return;
-        const seen = new Set<string>();
-        const out: CollabUser[] = [];
-        snaps.forEach((s) => s.docs.forEach((d) => {
-          if (d.id === user?.uid || seen.has(d.id)) return;
-          seen.add(d.id);
+      let users = allUsers;
+      if (!users) {
+        const snap = await getDocs(query(collection(db, "users"), limit(200)));
+        users = snap.docs.map((d) => {
           const data = d.data();
-          out.push({ uid: d.id, displayName: data.displayName || data.username || "", photoURL: data.photoURL || "" });
-        }));
-        setCollabResults(out.slice(0, 6));
-      } catch {
-        if (!cancelled) setCollabResults([]);
+          return { uid: d.id, displayName: data.displayName || data.username || "", photoURL: data.photoURL || "" };
+        }).filter((u) => u.uid !== user?.uid);
+        setAllUsers(users);
       }
+      const q = collabSearch.toLowerCase();
+      setCollabResults(users.filter((u) => u.displayName.toLowerCase().includes(q)).slice(0, 6));
     };
     const t = setTimeout(load, 250);
-    return () => { cancelled = true; clearTimeout(t); };
-  }, [collabSearch, user?.uid]);
+    return () => clearTimeout(t);
+  }, [collabSearch, allUsers, user?.uid]);
 
   const handleFile = useCallback(async (f: File) => {
     if (f.size > 500 * 1024 * 1024) { setStatus({ msg: "File too large — max 500MB", type: "error" }); return; }
