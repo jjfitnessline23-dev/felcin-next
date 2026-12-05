@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
-import { collection, query, orderBy, limit, getDocs, getDoc, doc, startAfter, QueryDocumentSnapshot, where, onSnapshot } from "@/lib/db";
+import { collection, collectionGroup, ownerUidOf, query, orderBy, limit, getDocs, getDoc, doc, startAfter, QueryDocumentSnapshot, where, onSnapshot } from "@/lib/db";
 import { db } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth";
 import PostCard from "@/components/PostCard";
@@ -109,12 +109,18 @@ export default function ExplorePage() {
           const cap = q.charAt(0).toUpperCase() + q.slice(1).toLowerCase();
           const variants = Array.from(new Set([q, q.toLowerCase(), cap]));
           const snaps = await Promise.all(
-            variants.map((v) => getDocs(query(collection(db, "users"), where("displayName", ">=", v), where("displayName", "<=", v + RANGE_SUFFIX), limit(15))))
+            // Search public profiles (users/{uid}/public/profile) — root user docs aren't listable.
+            variants.map((v) => getDocs(query(collectionGroup(db, "public"), where("displayName", ">=", v), where("displayName", "<=", v + RANGE_SUFFIX), limit(15))))
           );
           const seen = new Set<string>();
           const results: UserResult[] = [];
           snaps.forEach((s) => s.docs.forEach((d) => {
-            if (!seen.has(d.id)) { seen.add(d.id); results.push({ uid: d.id, ...(d.data() as Omit<UserResult, "uid">) }); }
+            const uid = d.id === "profile" ? ownerUidOf(d) : "";
+            if (uid && !seen.has(uid)) {
+              seen.add(uid);
+              const data = d.data();
+              results.push({ uid, displayName: data.displayName, photoURL: data.photoURL, followersCount: data.followersCount });
+            }
           }));
           setSearchUsers(results.slice(0, 20));
         } else {

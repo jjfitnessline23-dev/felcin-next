@@ -89,11 +89,11 @@ export default function ProtectedLayout({ children }: { children: React.ReactNod
           const profile = {
             displayName: user.displayName || deriveNameFromEmail(user.email || ""),
             photoURL: user.photoURL || "",
-            email: user.email || "",
             ...(isOwner ? { verified: true, badge: "⭐" } : {}),
           };
           setDoc(doc(db, "users", user.uid), profile, { merge: true }).catch(() => {});
           setDoc(doc(db, "users", user.uid, "public", "profile"), profile, { merge: true }).catch(() => {});
+          setDoc(doc(db, "users", user.uid, "settings", "private"), { email: user.email || "" }, { merge: true }).catch(() => {});
           if (isOwner) {
             setDoc(doc(db, "users", user.uid, "settings", "onboarding"), { completed: true, interests: [] }, { merge: true }).catch(() => {});
           }

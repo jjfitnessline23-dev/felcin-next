@@ -3,7 +3,7 @@
 import { useState, useEffect } from "react";
 import { useSearchParams } from "next/navigation";
 import {
-  collection, doc, getDoc, getDocs, setDoc,
+  collection, doc, getDoc, getDocs,
   query, orderBy, limit,
 } from "@/lib/db";
 import { getAggregateFromServer, sum } from "firebase/firestore";
@@ -54,8 +54,8 @@ export default function EarningsPage() {
       if (data.connected && data.accountId) {
         setStripeAccountId(data.accountId);
         setStripeReady(data.payoutsEnabled === true);
-        await setDoc(doc(db, "users", user.uid, "public", "profile"),
-          { stripeAccountId: data.accountId }, { merge: true }).catch(() => {});
+        // stripeAccountId is persisted server-side (/api/creator-stripe-onboard); rules
+        // deny client writes to it.
       }
     })().catch(() => {});
   }, [user]);
@@ -133,10 +133,7 @@ export default function EarningsPage() {
       });
       const data = await res.json();
       if (data.url) {
-        if (data.stripeAccountId && data.stripeAccountId !== stripeAccountId) {
-          await setDoc(doc(db, "users", user.uid, "public", "profile"),
-            { stripeAccountId: data.stripeAccountId }, { merge: true });
-        }
+        // The server already persisted stripeAccountId on the public profile.
         window.location.href = data.url;
       } else {
         showToast(data.error || "Could not connect Stripe — try again");

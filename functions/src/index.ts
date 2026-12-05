@@ -26,24 +26,43 @@ export const onUserCreated = functions.auth.user().onCreate(async (user) => {
   const profile = {
     displayName: user.displayName || deriveNameFromEmail(user.email || ""),
     photoURL: user.photoURL || "",
-    email: user.email || "",
     createdAt: admin.firestore.FieldValue.serverTimestamp(),
   };
+  // Email is private: it lives only in users/{uid}/settings/private (owner/admin
+  // readable), never on the root doc (readable by any signed-in user) or the public
+  // profile (readable by anyone).
   await Promise.all([
     db.doc(`users/${user.uid}`).set(profile, { merge: true }),
     db.doc(`users/${user.uid}/public/profile`).set(profile, { merge: true }),
+    db.doc(`users/${user.uid}/settings/private`).set({ email: user.email || "" }, { merge: true }),
   ]);
-  console.log(`Created Firestore doc for new user: ${user.uid} (${user.email})`);
+  console.log(`Created Firestore doc for new user: ${user.uid}`);
 });
 
 // ─── Video watermark helpers ───────────────────────────────────────────────────
 
-function storagePathFromUrl(mediaUrl: string): string | null {
+const FELCIN_BUCKETS = ["felcin.firebasestorage.app", "felcin.appspot.com"];
+
+// Resolve a post's mediaUrl to an object path in OUR bucket, and only if it lives in
+// the author's own upload folder. Anything else (foreign hosts, other buckets, other
+// users' files, path tricks) is skipped so a crafted post can't make this function
+// copy/watermark arbitrary objects.
+function storagePathFromUrl(mediaUrl: string, authorId: string): string | null {
   try {
+    if (!authorId || authorId === "unknown" || authorId.includes("/")) return null;
     const u = new URL(mediaUrl);
-    const parts = u.pathname.split("/o/");
-    if (parts.length < 2) return null;
-    return decodeURIComponent(parts[1]);
+    if (u.protocol !== "https:") return null;
+    let m: RegExpMatchArray | null = null;
+    if (u.hostname === "firebasestorage.googleapis.com") {
+      m = u.pathname.match(/^\/v0\/b\/([^/]+)\/o\/(.+)$/);
+    } else if (u.hostname === "storage.googleapis.com") {
+      m = u.pathname.match(/^\/([^/]+)\/(.+)$/);
+    }
+    if (!m || !FELCIN_BUCKETS.includes(m[1])) return null;
+    const objectPath = decodeURIComponent(m[2]);
+    if (!objectPath.startsWith(`uploads/media/${authorId}/`)) return null;
+    if (objectPath.includes("..") || objectPath.includes("\\")) return null;
+    return objectPath;
   } catch {
     return null;
   }
@@ -55,9 +74,9 @@ async function processVideoWatermark(
   docId: string,
   authorId: string
 ): Promise<void> {
-  const storagePath = storagePathFromUrl(mediaUrl);
+  const storagePath = storagePathFromUrl(mediaUrl, authorId);
   if (!storagePath) {
-    console.error(`[watermark] Cannot parse storage path from: ${mediaUrl}`);
+    console.warn(`[watermark] Skipping ${collection}/${docId}: media is not in the author's upload folder`);
     return;
   }
 
