@@ -1,30 +1,27 @@
 export const dynamic = "force-dynamic";
-import Stripe from "stripe";
 import { NextRequest, NextResponse } from "next/server";
-import { verifyToken } from "@/lib/firebaseAdmin";
+import { loadPaidSession, sessionCtx } from "@/lib/verifyCheckout";
+import { classifyPayment, fulfilPayment } from "@/lib/fulfilment";
 
+// Redirect-back confirmation for a supporter-gifted creator badge (badge-checkout).
 export async function GET(req: NextRequest) {
-  if (!process.env.STRIPE_SECRET_KEY) return NextResponse.json({});
-  const stripe = new Stripe((process.env.STRIPE_SECRET_KEY ?? "").replace(/^﻿/, "").trim(), { httpClient: Stripe.createFetchHttpClient() });
-  const sessionId = req.nextUrl.searchParams.get("session_id");
-  if (!sessionId) return NextResponse.json({ error: "Missing session_id" }, { status: 400 });
-
-  const callerUid = await verifyToken(req.headers.get("authorization"));
-  if (!callerUid) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-
-  const session = await stripe.checkout.sessions.retrieve(sessionId);
-  if (session.payment_status !== "paid") return NextResponse.json({ ok: false, error: "Payment not completed" }, { status: 402 });
-
-  const meta = session.metadata ?? {};
-  if (meta.fromUid !== callerUid) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
-
-  return NextResponse.json({
-    ok: true,
-    tier: meta.tier ?? "",
-    fromUid: meta.fromUid ?? "",
-    toUid: meta.toUid ?? "",
-    message: meta.message ?? "",
-    amountCents: session.amount_total ?? 0,
-    sessionId,
-  });
+  try {
+    const v = await loadPaidSession(req, req.nextUrl.searchParams.get("session_id"));
+    if (!v.ok) return v.response;
+    if (classifyPayment(v.meta) !== "badge_gift") return NextResponse.json({ error: "Not a badge gift" }, { status: 400 });
+    await fulfilPayment(v.meta, sessionCtx(v.session));
+    const meta = v.meta;
+    return NextResponse.json({
+      ok: true,
+      tier: meta.tier ?? "",
+      fromUid: meta.fromUid ?? "",
+      toUid: meta.toUid ?? "",
+      message: meta.message ?? "",
+      amountCents: v.session.amount_total ?? 0,
+      sessionId: v.session.id,
+    });
+  } catch (e) {
+    console.error("[badge-verify]", e);
+    return NextResponse.json({ ok: false, error: "Verification failed" }, { status: 500 });
+  }
 }
