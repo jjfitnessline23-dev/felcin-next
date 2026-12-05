@@ -48,7 +48,9 @@ export async function POST(req: NextRequest) {
   const now = admin.firestore.FieldValue.serverTimestamp();
   const inc = (n: number) => admin.firestore.FieldValue.increment(n);
 
-  const changed = await db.runTransaction(async (tx) => {
+  let changed: boolean;
+  try {
+  changed = await db.runTransaction(async (tx) => {
     // All reads before any writes (Firestore transaction rule).
     const [followerSnap, targetPubSnap, callerPubSnap] = await Promise.all([
       tx.get(followerRef), tx.get(targetPubRef), tx.get(callerPubRef),
@@ -59,7 +61,10 @@ export async function POST(req: NextRequest) {
     if (action === "unfollow" && !exists) return false; // not following → no-op
 
     if (action === "follow") {
-      tx.set(followerRef,  { followerId: callerUid, createdAt: now });
+      // create() (not set): if a concurrent request created the edge first, the
+      // commit fails/retries and the re-read sees `exists` → no double increment.
+      // /api/follow is the only writer of these docs (client writes are denied).
+      tx.create(followerRef, { followerId: callerUid, createdAt: now });
       tx.set(followingRef, { followingId: targetUid, createdAt: now });
     } else {
       tx.delete(followerRef);
@@ -71,6 +76,12 @@ export async function POST(req: NextRequest) {
     if (callerPubSnap.exists) tx.set(callerPubRef, { followingCount: inc(delta) }, { merge: true });
     return true;
   });
+  } catch (e: unknown) {
+    // ALREADY_EXISTS from create(): a concurrent request already followed → no-op.
+    if ((e as { code?: number })?.code === 6) return NextResponse.json({ ok: true, changed: false });
+    console.error("[follow]", e);
+    return NextResponse.json({ error: "Something went wrong — please try again" }, { status: 500 });
+  }
 
   return NextResponse.json({ ok: true, changed });
 }
