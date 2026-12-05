@@ -88,6 +88,8 @@ async function displayName(uid: string | undefined, fallback: string) {
 }
 
 export function classifyPayment(meta: Meta): PaymentKind | null {
+  // The Stripe account is shared with another app — never act on its objects.
+  if (meta.app && meta.app !== "felcin") return null;
   if (meta.kind && KINDS.has(meta.kind as PaymentKind)) return meta.kind as PaymentKind;
   // Legacy shapes — sessions created before checkouts stamped `kind`.
   if (meta.badgeId && meta.uid) return "badge";
@@ -368,6 +370,7 @@ export async function grantSubscriptionFromSession(
   stripe: Stripe, session: Stripe.Checkout.Session,
 ): Promise<{ ok: boolean; kind?: "badge" | "premium"; reason?: string }> {
   const meta = (session.metadata ?? {}) as Meta;
+  if (meta.app && meta.app !== "felcin") return { ok: false, reason: "other_app" };
   const uid = meta.uid;
   const subId = typeof session.subscription === "string" ? session.subscription : session.subscription?.id;
   if (!uid || !subId) return { ok: false, reason: "not_subscription" };
@@ -430,7 +433,7 @@ export async function grantSubscriptionFromSession(
 export async function revokeIfCurrentSubscription(sub: Stripe.Subscription): Promise<"revoked" | "skipped"> {
   const meta = (sub.metadata ?? {}) as Meta;
   const uid = meta.uid;
-  if (!uid) return "skipped";
+  if (!uid || (meta.app && meta.app !== "felcin")) return "skipped";
   if (ACTIVE_SUB_STATES.has(sub.status)) return "skipped";
   const d = db();
   const del = admin.firestore.FieldValue.delete();
