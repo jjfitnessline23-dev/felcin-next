@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
-import { collection, query, where, limit, orderBy, onSnapshot, updateDoc, doc, getDoc, writeBatch } from "@/lib/db";
+import { collection, query, where, limit, orderBy, onSnapshot, updateDoc, doc, getDoc, getDocs, writeBatch } from "@/lib/db";
 import { db } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth";
 import PageHeader from "@/components/PageHeader";
@@ -126,11 +126,34 @@ export default function NotificationsPage() {
     );
   }, [user]);
 
+  // Mark EVERY unread notification read (not just the 50 loaded here), in batches of
+  // up to 500 writes. The unread-count badge (useUnreadCount) listens to the same
+  // read==false query, so it clears as these commit.
+  const [markingAll, setMarkingAll] = useState(false);
+  const [markError, setMarkError] = useState(false);
   const markAll = async () => {
-    if (!user) return;
-    const batch = writeBatch(db);
-    notifs.filter((n) => !n.read).forEach((n) => batch.update(doc(db, "notifications", n.id), { read: true }));
-    await batch.commit();
+    if (!user || markingAll) return;
+    setMarkingAll(true);
+    setMarkError(false);
+    try {
+      for (let pass = 0; pass < 20; pass++) {
+        const snap = await getDocs(query(
+          collection(db, "notifications"),
+          where("recipientId", "==", user.uid),
+          where("read", "==", false),
+          limit(500),
+        ));
+        if (snap.empty) break;
+        const batch = writeBatch(db);
+        snap.docs.forEach((d) => batch.update(doc(db, "notifications", d.id), { read: true }));
+        await batch.commit();
+        if (snap.size < 500) break;
+      }
+    } catch {
+      setMarkError(true);
+    } finally {
+      setMarkingAll(false);
+    }
   };
 
   const unreadCount = notifs.filter((n) => !n.read).length;
@@ -140,11 +163,11 @@ export default function NotificationsPage() {
   return (
     <div className="max-w-xl mx-auto pb-6">
       <PageHeader title="Notifications" right={
-        unreadCount > 0 && (
-          <button onClick={markAll}
+        (unreadCount > 0 || markError) && (
+          <button type="button" onClick={markAll} disabled={markingAll}
             className="btn-glass text-sm font-semibold border-none cursor-pointer px-4 py-2 rounded-full"
-            style={{ color: "#a78bfa", border: "1px solid rgba(167,139,250,0.3)" }}>
-            Mark all read
+            style={{ color: markError ? "#f87171" : "#a78bfa", border: `1px solid ${markError ? "rgba(248,113,113,0.4)" : "rgba(167,139,250,0.3)"}` }}>
+            {markingAll ? "Marking…" : markError ? "Failed — retry" : "Mark all read"}
           </button>
         )
       } />
