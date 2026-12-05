@@ -308,6 +308,26 @@ export async function getDocs(queryOrRef: unknown): Promise<QuerySnap> {
   return { docs, empty: docs.length === 0, size: docs.length, forEach: (fn: (d: QueryDocumentSnapshot) => void) => docs.forEach(fn) };
 }
 
+// Server-side count aggregation (1 read per 1000 docs counted instead of 1 per doc).
+// Returns the same shape as Firebase: snap.data().count.
+export async function getCountFromServer(queryOrRef: unknown): Promise<{ data: () => { count: number } }> {
+  if (!IS_CAP) {
+    const r = await fs.getCountFromServer(queryOrRef as Parameters<typeof fs.getCountFromServer>[0]);
+    const count = r.data().count;
+    return { data: () => ({ count }) };
+  }
+  const q = queryOrRef as CapQuery;
+  // The native plugin's count only accepts a plain collection path — fall back to
+  // a regular read for filtered queries or collection groups.
+  if ((q.__capConstraints && q.__capConstraints.length > 0) || q.__capIsGroup) {
+    const s = await getDocs(queryOrRef);
+    return { data: () => ({ count: s.size }) };
+  }
+  const { FirebaseFirestore } = await import("@capacitor-firebase/firestore");
+  const r = await FirebaseFirestore.getCountFromServer({ reference: q.__capPath });
+  return { data: () => ({ count: r.count }) };
+}
+
 // ─── Document writes ──────────────────────────────────────────────────────────
 export async function setDoc(ref: unknown, data: DocumentData, options?: { merge?: boolean }) {
   if (!IS_CAP) return fs.setDoc(ref as Parameters<typeof fs.setDoc>[0], sanitizeForWeb(data) as DocumentData, options as Parameters<typeof fs.setDoc>[2]);
@@ -373,6 +393,11 @@ export function onSnapshot(refOrQuery: unknown, callbackOrOptions: unknown, mayb
 
   let callbackId: string | undefined;
   let unsubscribed = false;
+  const removeListener = (id: string) => {
+    import("@capacitor-firebase/firestore").then(({ FirebaseFirestore }) => {
+      FirebaseFirestore.removeSnapshotListener({ callbackId: id }).catch(() => {});
+    });
+  };
 
   (async () => {
     const { FirebaseFirestore } = await import("@capacitor-firebase/firestore");
@@ -381,15 +406,39 @@ export function onSnapshot(refOrQuery: unknown, callbackOrOptions: unknown, mayb
     if (isCollection) {
       const q = rq as CapQuery;
       const { compositeFilter, queryConstraints } = buildNativeQuery(q.__capConstraints || []);
+      // Previous snapshot's docs (by id + serialized data) so docChanges() can be
+      // computed by diffing — the native plugin only delivers full result sets.
+      let prev = new Map<string, string>();
+      let prevDocsById = new Map<string, QueryDocumentSnapshot>();
       callbackId = await FirebaseFirestore.addCollectionSnapshotListener(
         { reference: q.__capPath, compositeFilter, queryConstraints } as unknown as Parameters<typeof FirebaseFirestore.addCollectionSnapshotListener>[0],
         ((event: Record<string, unknown> | null, error: unknown) => {
           if (unsubscribed) return;
           if (error) { onError(error); return; }
-          const snaps = ((event?.snapshots || []) as Record<string, unknown>[]).map(s => makeSnap(s, `${q.__capPath}/${s.id}`));
-          callback({ docs: snaps, empty: snaps.length === 0, size: snaps.length, forEach: (fn: (d: QueryDocumentSnapshot) => void) => snaps.forEach(fn) });
+          const raw = (event?.snapshots || []) as Record<string, unknown>[];
+          const snaps = raw.map(s => makeSnap(s, `${q.__capPath}/${s.id}`));
+          const next = new Map<string, string>();
+          raw.forEach((s) => { let k = ""; try { k = JSON.stringify(s.data ?? null); } catch {} next.set(String(s.id), k); });
+          const prevSnap = prev;
+          const prevDocs = prevDocsById;
+          const changes: { type: "added" | "modified" | "removed"; doc: QueryDocumentSnapshot }[] = [];
+          snaps.forEach((d) => {
+            if (!prevSnap.has(d.id)) changes.push({ type: "added", doc: d });
+            else if (prevSnap.get(d.id) !== next.get(d.id)) changes.push({ type: "modified", doc: d });
+          });
+          prevSnap.forEach((_, id) => {
+            if (!next.has(id)) { const old = prevDocs.get(id); if (old) changes.push({ type: "removed", doc: old }); }
+          });
+          prev = next;
+          prevDocsById = new Map(snaps.map((d) => [d.id, d]));
+          callback({
+            docs: snaps, empty: snaps.length === 0, size: snaps.length,
+            forEach: (fn: (d: QueryDocumentSnapshot) => void) => snaps.forEach(fn),
+            docChanges: () => changes,
+          });
         }) as any
       ) as unknown as string;
+      if (unsubscribed && callbackId) removeListener(callbackId);
     } else {
       const r = rq as CapRef;
       callbackId = await FirebaseFirestore.addDocumentSnapshotListener(
@@ -400,16 +449,15 @@ export function onSnapshot(refOrQuery: unknown, callbackOrOptions: unknown, mayb
           callback(makeSnap(event?.snapshot as unknown as Record<string, unknown>, r.__capPath));
         }) as any
       ) as unknown as string;
+      // Unsubscribed while the native listener was still being registered — the
+      // cleanup below saw no callbackId, so remove it now that we have one.
+      if (unsubscribed && callbackId) removeListener(callbackId);
     }
-  })();
+  })().catch((e) => onError(e));
 
   return () => {
     unsubscribed = true;
-    if (callbackId) {
-      import("@capacitor-firebase/firestore").then(({ FirebaseFirestore }) => {
-        FirebaseFirestore.removeSnapshotListener({ callbackId: callbackId! }).catch(() => {});
-      });
-    }
+    if (callbackId) removeListener(callbackId);
   };
 }
 
