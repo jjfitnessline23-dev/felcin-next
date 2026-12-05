@@ -722,7 +722,7 @@ export default function PostCard({ post, onBlock, boostEnabled = true, bookmarke
     {savedToast && mounted && createPortal(
       <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-[9999] px-4 py-2.5 rounded-full text-sm font-semibold pointer-events-none flex items-center gap-2"
         style={{ background: "rgba(var(--fx-accent2-rgb),0.15)", backdropFilter: "blur(12px)", color: "var(--fx-accent-2)", border: "1px solid rgba(var(--fx-accent2-rgb),0.3)" }}>
-        <span className="material-symbols-outlined" style={{ fontSize: 16, fontVariationSettings: "'FILL' 1" }}>check_circle</span>
+        <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 16, fontVariationSettings: "'FILL' 1" }}>check_circle</span>
         Saved to Downloads
       </div>,
       document.body
@@ -732,7 +732,7 @@ export default function PostCard({ post, onBlock, boostEnabled = true, bookmarke
       <button onClick={handleVidSave}
         className="fixed bottom-24 left-1/2 -translate-x-1/2 z-[9999] flex items-center gap-2.5 px-5 py-3 rounded-full text-sm font-bold"
         style={{ background: "#a855f7", color: "#fff", boxShadow: "0 4px 24px rgba(168,85,247,0.45)" }}>
-        <span className="material-symbols-outlined" style={{ fontSize: 18, fontVariationSettings: "'FILL' 1" }}>ios_share</span>
+        <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 18, fontVariationSettings: "'FILL' 1" }}>ios_share</span>
         Tap to share / save video
       </button>,
       document.body
@@ -741,7 +741,7 @@ export default function PostCard({ post, onBlock, boostEnabled = true, bookmarke
       {/* Repost header */}
       {post.isRepost && (
         <div className="flex items-center gap-1.5 px-4 pt-2.5 pb-0">
-          <span className="material-symbols-outlined" style={{ fontSize: 13, color: "#555" }}>repeat</span>
+          <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 13, color: "#555" }}>repeat</span>
           <span className="text-xs" style={{ color: "#555" }}>
             {post.authorName || "Someone"} reposted
           </span>
@@ -789,8 +789,8 @@ export default function PostCard({ post, onBlock, boostEnabled = true, bookmarke
             {timeStr && <div className="text-xs" style={{ color: "#444" }}>{timeStr}</div>}
           </div>
         </div>
-        <button onClick={() => setDotMenu(true)} className="icon-btn" style={{ width: 24, height: 24 }}>
-          <span className="material-symbols-outlined" style={{ fontSize: 14 }}>more_horiz</span>
+        <button type="button" aria-label="More options" aria-haspopup="dialog" onClick={() => setDotMenu(true)} className="icon-btn" style={{ width: 24, height: 24 }}>
+          <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 14 }}>more_horiz</span>
         </button>
       </div>
 
@@ -815,7 +815,7 @@ export default function PostCard({ post, onBlock, boostEnabled = true, bookmarke
             </div>
           ) : imgBroken ? (
             <div className="w-full flex items-center justify-center" style={{ color: "#333", aspectRatio: "1/1" }}>
-              <span className="material-symbols-outlined" style={{ fontSize: 48 }}>hide_image</span>
+              <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 48 }}>hide_image</span>
             </div>
           ) : mediaType === "video" ? (
             <div className="relative w-full" style={{ aspectRatio: "1/1" }}>
@@ -828,7 +828,7 @@ export default function PostCard({ post, onBlock, boostEnabled = true, bookmarke
                 onClick={() => openLightbox(true)}
               />
               {/* Mute toggle — only control remaining */}
-              <button
+              <button type="button" aria-label={videoMuted ? "Unmute video" : "Mute video"}
                 onClick={(e) => {
                   e.stopPropagation();
                   const v = videoRef.current;
@@ -838,13 +838,13 @@ export default function PostCard({ post, onBlock, boostEnabled = true, bookmarke
                 }}
                 className="absolute bottom-3 right-3 w-9 h-9 rounded-full flex items-center justify-center border-none cursor-pointer"
                 style={{ background: "rgba(0,0,0,0.6)", backdropFilter: "blur(4px)" }}>
-                <span className="material-symbols-outlined text-white" style={{ fontSize: 18, fontVariationSettings: "'FILL' 1" }}>
+                <span className="material-symbols-outlined text-white" aria-hidden="true" style={{ fontSize: 18, fontVariationSettings: "'FILL' 1" }}>
                   {videoMuted ? "volume_off" : "volume_up"}
                 </span>
               </button>
             </div>
           ) : (
-            <div className="w-full cursor-pointer relative" onClick={() => openLightbox(false)}
+            <button type="button" aria-label="View full image" className="w-full cursor-pointer relative block p-0 m-0 border-none text-left" onClick={() => openLightbox(false)}
               style={{ background: imgLoaded ? "transparent" : "linear-gradient(110deg,#141414 30%,#1c1c1c 50%,#141414 70%)", backgroundSize: "200% 100%", animation: imgLoaded ? "none" : "shimmer 1.4s linear infinite", minHeight: imgLoaded ? undefined : 220 }}>
               <img src={effectiveMediaUrl} alt={post.caption || `Post by ${displayName}`}
                 className="w-full h-auto block"
@@ -853,12 +853,12 @@ export default function PostCard({ post, onBlock, boostEnabled = true, bookmarke
                 onError={() => setImgBroken(true)}
                 style={{ opacity: imgLoaded ? 1 : 0, transition: "opacity 0.35s ease" }}
               />
-            </div>
+            </button>
           )}
           {viewsLeft !== null && (
             <div className="absolute top-2 left-2 flex items-center gap-1 px-2 py-1 rounded-full"
               style={{ background: "rgba(0,0,0,0.65)", backdropFilter: "blur(6px)" }}>
-              <span className="material-symbols-outlined text-white" style={{ fontSize: 13 }}>visibility</span>
+              <span className="material-symbols-outlined text-white" aria-hidden="true" style={{ fontSize: 13 }}>visibility</span>
               <span className="text-white text-xs font-semibold">{Math.max(0, viewsLeft)} left</span>
             </div>
           )}
@@ -868,31 +868,31 @@ export default function PostCard({ post, onBlock, boostEnabled = true, bookmarke
       {/* Actions */}
       <div className="px-3 pt-2.5 pb-3.5">
         <div className="flex items-center gap-0.5 mb-2.5">
-          <button onClick={handleLike}
+          <button type="button" aria-label={liked ? "Unlike" : "Like"} aria-pressed={liked} onClick={handleLike}
             className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border-none cursor-pointer transition-all"
             style={{ background: liked ? "rgba(239,68,68,0.1)" : "transparent", color: liked ? "#ef4444" : "#555" }}>
-            <span className="material-symbols-outlined" style={{ fontSize: 20, fontVariationSettings: liked ? "'FILL' 1" : "'FILL' 0" }}>favorite</span>
+            <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 20, fontVariationSettings: liked ? "'FILL' 1" : "'FILL' 0" }}>favorite</span>
             <span className="text-sm font-semibold">{likeCount}</span>
           </button>
 
-          <Link href={`/comments?postId=${post.id}`}
+          <Link href={`/comments?postId=${post.id}`} aria-label="Comments"
             className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-full"
             style={{ color: "#555" }}>
-            <span className="material-symbols-outlined" style={{ fontSize: 20 }}>chat_bubble</span>
+            <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 20 }}>chat_bubble</span>
             <span className="text-sm font-semibold">{Math.max(0, typeof post.comments === "number" ? post.comments : 0)}</span>
           </Link>
 
-          <button onClick={handleRepost} disabled={reposting || !!post.isRepost}
+          <button type="button" aria-label={reposted ? "Reposted" : "Repost"} aria-pressed={reposted} onClick={handleRepost} disabled={reposting || !!post.isRepost}
             className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border-none cursor-pointer transition-all"
             style={{ background: reposted ? "rgba(var(--fx-accent2-rgb),0.1)" : "transparent", color: reposted ? "var(--fx-accent-2)" : "#555" }}>
-            <span className="material-symbols-outlined" style={{ fontSize: 20, fontVariationSettings: reposted ? "'FILL' 1" : "'FILL' 0" }}>repeat</span>
+            <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 20, fontVariationSettings: reposted ? "'FILL' 1" : "'FILL' 0" }}>repeat</span>
             {repostCount > 0 && <span className="text-sm font-semibold">{repostCount}</span>}
           </button>
 
-          <button onClick={handleShare}
+          <button type="button" aria-label="Share" onClick={handleShare}
             className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border-none cursor-pointer"
             style={{ color: "#555", background: "transparent" }}>
-            <span className="material-symbols-outlined" style={{ fontSize: 20 }}>ios_share</span>
+            <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 20 }}>ios_share</span>
             {shareCount > 0 && <span className="text-sm font-semibold">{shareCount}</span>}
           </button>
 
@@ -905,16 +905,16 @@ export default function PostCard({ post, onBlock, boostEnabled = true, bookmarke
             </button>
           )}
 
-          <button onClick={handleBookmark}
+          <button type="button" aria-label={bookmarked ? "Remove bookmark" : "Bookmark"} aria-pressed={bookmarked} onClick={handleBookmark}
             className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border-none cursor-pointer ml-auto transition-all"
             style={{ background: bookmarked ? "rgba(255,255,255,0.1)" : "transparent", color: bookmarked ? "#fff" : "#555" }}>
-            <span className="material-symbols-outlined" style={{ fontSize: 20, fontVariationSettings: bookmarked ? "'FILL' 1" : "'FILL' 0" }}>bookmark</span>
+            <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 20, fontVariationSettings: bookmarked ? "'FILL' 1" : "'FILL' 0" }}>bookmark</span>
           </button>
         </div>
 
         {(post.viewCount ?? 0) > 0 && (
           <div className="flex items-center gap-1 px-1 mb-1.5" style={{ color: "#555" }}>
-            <span className="material-symbols-outlined" style={{ fontSize: 15 }}>visibility</span>
+            <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 15 }}>visibility</span>
             <span className="text-xs font-medium">{fmtCount(post.viewCount!)} {post.viewCount === 1 ? "view" : "views"}</span>
           </div>
         )}
@@ -934,7 +934,7 @@ export default function PostCard({ post, onBlock, boostEnabled = true, bookmarke
     {/* 3-dot bottom sheet */}
     {dotMenu && mounted && createPortal(
       <>
-        <div className="fixed inset-0" style={{ background: "rgba(0,0,0,0.5)", zIndex: 9998 }} onClick={() => setDotMenu(false)} />
+        <div className="fixed inset-0" aria-hidden="true" style={{ background: "rgba(0,0,0,0.5)", zIndex: 9998 }} onClick={() => setDotMenu(false)} />
         <div className="fixed bottom-0 left-0 right-0 rounded-t-2xl overflow-hidden"
           style={{ background: "#131313", border: "1px solid rgba(255,255,255,0.08)", paddingBottom: "env(safe-area-inset-bottom,0px)", zIndex: 9999 }}>
           <div className="w-10 h-1 rounded-full mx-auto mt-3 mb-4" style={{ background: "rgba(255,255,255,0.15)" }} />
@@ -950,14 +950,14 @@ export default function PostCard({ post, onBlock, boostEnabled = true, bookmarke
             ] : []),
             ...(canDelete ? [{ icon: "delete", label: "Delete post", action: handleDelete, danger: true }] : []),
           ].map((item) => (
-            <button key={item.label} onClick={item.action}
+            <button type="button" key={item.label} onClick={item.action}
               className="flex items-center gap-4 w-full px-5 py-4 border-none cursor-pointer"
               style={{ background: "transparent", borderTop: "1px solid rgba(255,255,255,0.05)", color: item.danger ? "#f87171" : "#f2f2f2" }}>
-              <span className="material-symbols-outlined" style={{ fontSize: 22, color: item.danger ? "#f87171" : "#aaa" }}>{item.icon}</span>
+              <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 22, color: item.danger ? "#f87171" : "#aaa" }}>{item.icon}</span>
               <span className="text-sm font-semibold">{item.label}</span>
             </button>
           ))}
-          <button onClick={() => setDotMenu(false)}
+          <button type="button" onClick={() => setDotMenu(false)}
             className="flex items-center justify-center w-full py-4 border-none cursor-pointer font-semibold text-sm"
             style={{ background: "transparent", borderTop: "1px solid rgba(255,255,255,0.08)", color: "#555" }}>
             Cancel
@@ -983,35 +983,35 @@ export default function PostCard({ post, onBlock, boostEnabled = true, bookmarke
         }
 
         {/* Back button — top left */}
-        <button onClick={close} className="absolute flex items-center justify-center border-none cursor-pointer"
+        <button type="button" aria-label="Close" onClick={close} className="absolute flex items-center justify-center border-none cursor-pointer"
           style={{ top: "calc(env(safe-area-inset-top, 16px) + 8px)", left: 16, width: 40, height: 40, background: "rgba(0,0,0,0.45)", backdropFilter: "blur(8px)", borderRadius: "50%", zIndex: 2 }}>
-          <span className="material-symbols-outlined text-white" style={{ fontSize: 22 }}>arrow_back</span>
+          <span className="material-symbols-outlined text-white" aria-hidden="true" style={{ fontSize: 22 }}>arrow_back</span>
         </button>
 
         {/* Right side action buttons */}
         <div className="absolute right-4 flex flex-col items-center gap-6" style={{ bottom: "calc(env(safe-area-inset-bottom, 24px) + 80px)", zIndex: 2 }}>
           {/* Like */}
-          <button onClick={handleLike} className="flex flex-col items-center gap-1 border-none bg-transparent cursor-pointer">
-            <span className="material-symbols-outlined" style={{ fontSize: 30, color: liked ? "#ef4444" : "#fff", fontVariationSettings: liked ? "'FILL' 1" : "'FILL' 0", filter: "drop-shadow(0 1px 4px rgba(0,0,0,0.7))" }}>favorite</span>
+          <button type="button" aria-label={liked ? "Unlike" : "Like"} aria-pressed={liked} onClick={handleLike} className="flex flex-col items-center gap-1 border-none bg-transparent cursor-pointer">
+            <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 30, color: liked ? "#ef4444" : "#fff", fontVariationSettings: liked ? "'FILL' 1" : "'FILL' 0", filter: "drop-shadow(0 1px 4px rgba(0,0,0,0.7))" }}>favorite</span>
             <span className="text-xs font-bold text-white" style={{ textShadow: "0 1px 3px rgba(0,0,0,0.9)" }}>{likeCount > 0 ? likeCount.toLocaleString() : ""}</span>
           </button>
           {/* Comment */}
-          <button className="flex flex-col items-center gap-1 border-none bg-transparent cursor-pointer" onClick={() => document.getElementById(`lb-comment-input-${post.id}`)?.focus()}>
-            <span className="material-symbols-outlined" style={{ fontSize: 30, color: "#fff", filter: "drop-shadow(0 1px 4px rgba(0,0,0,0.7))" }}>chat_bubble</span>
+          <button type="button" aria-label="Comment" className="flex flex-col items-center gap-1 border-none bg-transparent cursor-pointer" onClick={() => document.getElementById(`lb-comment-input-${post.id}`)?.focus()}>
+            <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 30, color: "#fff", filter: "drop-shadow(0 1px 4px rgba(0,0,0,0.7))" }}>chat_bubble</span>
             <span className="text-xs font-bold text-white" style={{ textShadow: "0 1px 3px rgba(0,0,0,0.9)" }}>{(post.comments ?? 0) > 0 ? (post.comments ?? 0).toLocaleString() : ""}</span>
           </button>
           {/* Repost */}
-          <button onClick={handleRepost} disabled={reposting || !!post.isRepost} className="flex flex-col items-center gap-1 border-none bg-transparent cursor-pointer">
-            <span className="material-symbols-outlined" style={{ fontSize: 30, color: reposted ? "var(--fx-accent-2)" : "#fff", fontVariationSettings: reposted ? "'FILL' 1" : "'FILL' 0", filter: "drop-shadow(0 1px 4px rgba(0,0,0,0.7))" }}>repeat</span>
+          <button type="button" aria-label={reposted ? "Reposted" : "Repost"} aria-pressed={reposted} onClick={handleRepost} disabled={reposting || !!post.isRepost} className="flex flex-col items-center gap-1 border-none bg-transparent cursor-pointer">
+            <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 30, color: reposted ? "var(--fx-accent-2)" : "#fff", fontVariationSettings: reposted ? "'FILL' 1" : "'FILL' 0", filter: "drop-shadow(0 1px 4px rgba(0,0,0,0.7))" }}>repeat</span>
             <span className="text-xs font-bold text-white" style={{ textShadow: "0 1px 3px rgba(0,0,0,0.9)" }}>{repostCount > 0 ? repostCount.toLocaleString() : ""}</span>
           </button>
           {/* Share */}
-          <button onClick={handleShare} className="flex flex-col items-center gap-1 border-none bg-transparent cursor-pointer">
-            <span className="material-symbols-outlined" style={{ fontSize: 30, color: "#fff", filter: "drop-shadow(0 1px 4px rgba(0,0,0,0.7))" }}>ios_share</span>
+          <button type="button" aria-label="Share" onClick={handleShare} className="flex flex-col items-center gap-1 border-none bg-transparent cursor-pointer">
+            <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 30, color: "#fff", filter: "drop-shadow(0 1px 4px rgba(0,0,0,0.7))" }}>ios_share</span>
           </button>
           {/* Bookmark */}
-          <button onClick={handleBookmark} className="flex flex-col items-center gap-1 border-none bg-transparent cursor-pointer">
-            <span className="material-symbols-outlined" style={{ fontSize: 30, color: bookmarked ? "#fff" : "#fff", fontVariationSettings: bookmarked ? "'FILL' 1" : "'FILL' 0", filter: "drop-shadow(0 1px 4px rgba(0,0,0,0.7))" }}>bookmark</span>
+          <button type="button" aria-label={bookmarked ? "Remove bookmark" : "Bookmark"} aria-pressed={bookmarked} onClick={handleBookmark} className="flex flex-col items-center gap-1 border-none bg-transparent cursor-pointer">
+            <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 30, color: bookmarked ? "#fff" : "#fff", fontVariationSettings: bookmarked ? "'FILL' 1" : "'FILL' 0", filter: "drop-shadow(0 1px 4px rgba(0,0,0,0.7))" }}>bookmark</span>
           </button>
           {/* Author avatar */}
           {post.authorPhoto
@@ -1064,7 +1064,7 @@ export default function PostCard({ post, onBlock, boostEnabled = true, bookmarke
           </div>
           {reportDone ? (
             <div className="px-5 py-6 text-center">
-              <span className="material-symbols-outlined" style={{ fontSize: 36, color: "var(--fx-accent-2)", display: "block", marginBottom: 8 }}>check_circle</span>
+              <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 36, color: "var(--fx-accent-2)", display: "block", marginBottom: 8 }}>check_circle</span>
               <p className="font-semibold text-sm" style={{ color: "#f2f2f2" }}>Report submitted</p>
               <p className="text-xs mt-1" style={{ color: "#555" }}>We'll review this within 24 hours.</p>
               <button onClick={() => setReportModal(false)}
@@ -1121,7 +1121,7 @@ export default function PostCard({ post, onBlock, boostEnabled = true, bookmarke
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, margin: "14px 0" }}>
               {[{ icon: "visibility", label: "More Views" }, { icon: "group_add", label: "New Followers" }, { icon: "trending_up", label: "More Engagement" }].map(s => (
                 <div key={s.label} style={{ padding: "10px 8px", borderRadius: 12, background: "rgba(124,58,237,0.06)", border: "1px solid rgba(124,58,237,0.12)", textAlign: "center" }}>
-                  <span className="material-symbols-outlined" style={{ fontSize: 18, color: "#7C3AED", fontVariationSettings: "'FILL' 1", display: "block", marginBottom: 4 }}>{s.icon}</span>
+                  <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 18, color: "#7C3AED", fontVariationSettings: "'FILL' 1", display: "block", marginBottom: 4 }}>{s.icon}</span>
                   <p style={{ fontSize: 10, color: "#666", margin: 0, fontWeight: 600 }}>{s.label}</p>
                 </div>
               ))}
