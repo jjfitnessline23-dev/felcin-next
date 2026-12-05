@@ -299,7 +299,7 @@ service cloud.firestore {
       // the authoritative record is users/{creator}/subscribers/{buyer}, server-written).
       match /subscriptions/{creatorId} {
         allow read: if isAuth() && (request.auth.uid == userId || request.auth.uid == creatorId || isAdmin());
-        allow write: if isAuth() && request.auth.uid == userId;
+        allow write: if false; // server-only (subscribe-verify + webhook)
       }
 
       // Earnings — server-authoritative: written only by the Stripe webhook / verify

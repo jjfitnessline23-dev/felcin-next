@@ -1,17 +1,6 @@
 "use client";
 
-const IS_CAP = process.env.NEXT_PUBLIC_CAPACITOR_BUILD === "true";
-
-async function getAuthToken(): Promise<string | undefined> {
-  try {
-    if (IS_CAP) {
-      const { FirebaseAuthentication } = await import("@capacitor-firebase/authentication");
-      return (await FirebaseAuthentication.getIdToken()).token;
-    }
-    const { auth } = await import("@/lib/firebase");
-    return await auth.currentUser?.getIdToken() ?? undefined;
-  } catch { return undefined; }
-}
+import { getAuthToken, apiUrl } from "@/lib/authToken";
 
 export async function sendNotification(params: {
   recipientUid: string;
@@ -24,7 +13,7 @@ export async function sendNotification(params: {
 }) {
   try {
     const token = await getAuthToken();
-    await fetch("/api/notify", {
+    await fetch(apiUrl("/api/notify"), {
       method: "POST",
       headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       body: JSON.stringify(params),
@@ -40,7 +29,7 @@ export async function sendLiveNotification(params: {
 }) {
   try {
     const token = await getAuthToken();
-    await fetch("/api/notify-live", {
+    await fetch(apiUrl("/api/notify-live"), {
       method: "POST",
       headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       body: JSON.stringify(params),
