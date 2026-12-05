@@ -235,7 +235,7 @@ export default function PodcastsPage() {
     setUploadError(null);
     try {
       const ext = uploadFile.name.split(".").pop();
-      const storageRef = ref(storage, `uploads/podcasts/${Date.now()}.${ext}`);
+      const storageRef = ref(storage, `uploads/podcasts/${user.uid}/${Date.now()}.${ext}`);
       const task = uploadBytesResumable(storageRef, uploadFile);
       await new Promise<void>((resolve, reject) => {
         task.on("state_changed",
