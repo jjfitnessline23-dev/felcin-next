@@ -68,29 +68,10 @@ export default function UserProfilePage() {
   const [tipModal, setTipModal] = useState(false);
   const [tipping, setTipping] = useState(false);
   const [tipAmount, setTipAmount] = useState(500);
-  const [appStoreCountdown, setAppStoreCountdown] = useState<number | null>(null);
   const [photoLightbox, setPhotoLightbox] = useState(false);
 
-  /* iOS smart redirect — if page still visible after 1.5s, user doesn't have the app → send to App Store */
-  useEffect(() => {
-    const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) && !(window as any).MSStream;
-    const isLoggedIn = !!user;
-    if (!isIOS || isLoggedIn) return; // logged-in users are already using the app
-    let count = 3;
-    setAppStoreCountdown(count);
-    const tick = setInterval(() => {
-      count -= 1;
-      if (count <= 0) {
-        clearInterval(tick);
-        if (!document.hidden) window.location.replace("https://apps.apple.com/app/id6763660775");
-      } else {
-        setAppStoreCountdown(count);
-      }
-    }, 1000);
-    const onHide = () => { if (document.hidden) { clearInterval(tick); setAppStoreCountdown(null); } };
-    document.addEventListener("visibilitychange", onHide);
-    return () => { clearInterval(tick); document.removeEventListener("visibilitychange", onHide); };
-  }, [user]);
+  // No forced App Store redirect: the apple-itunes-app smart banner in app/layout.tsx
+  // already offers the app on iOS Safari without hijacking navigation.
   const [tipPayment, setTipPayment] = useState<{ clientSecret: string; amount: number } | null>(null);
   const [supportModal, setSupportModal] = useState(false);
   const [blocking, setBlocking] = useState(false);
@@ -167,8 +148,8 @@ export default function UserProfilePage() {
     // Fetch authored posts + collab posts, merge and dedupe — limit 100 each to prevent
     // loading thousands of posts for popular accounts
     Promise.all([
-      getDocs(query(collection(db, "posts"), where("authorId", "==", uid), limit(100))),
-      getDocs(query(collection(db, "posts"), where("collabUid", "==", uid), limit(50))),
+      getDocs(query(collection(db, "posts"), where("authorId", "==", uid), orderBy("createdAt", "desc"), limit(100))),
+      getDocs(query(collection(db, "posts"), where("collabUid", "==", uid), orderBy("createdAt", "desc"), limit(50))),
     ]).then(([authorSnap, collabSnap]) => {
       const seen = new Set<string>();
       const all: Post[] = [];
@@ -179,7 +160,7 @@ export default function UserProfilePage() {
     }).catch(() => {});
 
     // Fetch this creator's reels (own collection — they never showed on the profile before)
-    getDocs(query(collection(db, "reels"), where("authorId", "==", uid), limit(50)))
+    getDocs(query(collection(db, "reels"), where("authorId", "==", uid), orderBy("createdAt", "desc"), limit(50)))
       .then((snap) => {
         const rs = snap.docs
           .map((d) => ({ id: d.id, ...(d.data() as Record<string, unknown>) }))
@@ -264,30 +245,6 @@ export default function UserProfilePage() {
   if (loading) return <div className="flex justify-center py-32"><div className="spinner" /></div>;
   if (!profile) return <div className="text-center py-32" style={{ color: "#555" }}>User not found</div>;
 
-  const appStoreBanner = appStoreCountdown !== null && (
-    <div className="fixed top-0 left-0 right-0 z-50 flex items-center justify-between px-4 py-3"
-      style={{ background: "#0a0a0a", borderBottom: "1px solid rgba(255,255,255,0.1)" }}>
-      <div className="flex items-center gap-3">
-        <img src="/logo512.png" alt="" className="rounded-xl" style={{ width: 36, height: 36 }} />
-        <div>
-          <p className="text-sm font-bold" style={{ color: "#f2f2f2" }}>Get the Felcin app</p>
-          <p className="text-xs" style={{ color: "#555" }}>Opening App Store in {appStoreCountdown}…</p>
-        </div>
-      </div>
-      <div className="flex items-center gap-3">
-        <button onClick={() => setAppStoreCountdown(null)}
-          className="text-xs border-none bg-transparent cursor-pointer" style={{ color: "#555" }}>
-          Stay
-        </button>
-        <a href="https://apps.apple.com/app/id6763660775"
-          className="px-3 py-1.5 rounded-full text-xs font-bold no-underline"
-          style={{ background: "#a78bfa", color: "#000" }}>
-          Download
-        </a>
-      </div>
-    </div>
-  );
-
   // This account has blocked the viewer — show a minimal wall
   if (blockedByThem && !isSelf) return (
     <div className="max-w-2xl mx-auto pb-10">
@@ -311,7 +268,6 @@ export default function UserProfilePage() {
 
   return (
     <div className="max-w-2xl mx-auto pb-10">
-      {appStoreBanner}
 
       {/* Profile picture lightbox */}
       {photoLightbox && profile?.photoURL && (

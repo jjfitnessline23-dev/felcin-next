@@ -71,7 +71,7 @@ export default function Sidebar() {
         className={`nav-link${active ? " active" : ""}`}
         style={(l.accent || l.studio) && !active ? { color: "#a78bfa" } : undefined}>
         <span className="relative">
-          <span className="material-symbols-outlined" style={{
+          <span className="material-symbols-outlined" aria-hidden="true" style={{
             fontSize: 19,
             fontVariationSettings: active ? "'FILL' 1, 'wght' 500" : "'FILL' 0, 'wght' 400",
             color: iconColor,
@@ -108,7 +108,7 @@ export default function Sidebar() {
         <Link href="/creator"
           className="flex items-center gap-2.5 w-full px-3 py-2.5 rounded-xl font-semibold text-sm"
           style={{ background: "#fff", color: "#000" }}>
-          <span className="material-symbols-outlined" style={{ fontSize: 19 }}>add_circle</span>
+          <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 19 }}>add_circle</span>
           Create
         </Link>
       </div>
@@ -156,11 +156,11 @@ export default function Sidebar() {
 
         {/* More toggle */}
         <div style={{ height: 1, background: "rgba(255,255,255,0.05)", margin: "6px 4px" }} />
-        <button
+        <button type="button" aria-expanded={showMore}
           onClick={() => setShowMore((v) => !v)}
           className="nav-link border-none bg-transparent cursor-pointer w-full text-left"
           style={{ color: "#444" }}>
-          <span className="material-symbols-outlined" style={{ fontSize: 19 }}>{showMore ? "expand_less" : "expand_more"}</span>
+          <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 19 }}>{showMore ? "expand_less" : "expand_more"}</span>
           {showMore ? "Less" : "More"}
         </button>
 
@@ -170,7 +170,7 @@ export default function Sidebar() {
         {isOwner && (
           <Link href="/admin" className={`nav-link${pathname.startsWith("/admin") ? " active" : ""}`}
             style={{ marginTop: 8, borderTop: "1px solid rgba(255,255,255,0.06)", paddingTop: 12 }}>
-            <span className="material-symbols-outlined" style={{ fontSize: 19, color: "#ef4444" }}>admin_panel_settings</span>
+            <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 19, color: "#ef4444" }}>admin_panel_settings</span>
             <span style={{ color: "#ef4444" }}>Admin</span>
           </Link>
         )}
@@ -200,9 +200,9 @@ export default function Sidebar() {
                 <div className="text-xs" style={{ color: "#444" }}>View profile</div>
               </div>
             </Link>
-            <button onClick={handleSignOut} title="Sign out"
+            <button type="button" onClick={handleSignOut} title="Sign out" aria-label="Sign out"
               className="icon-btn btn-glass shrink-0" style={{ width: 30, height: 30, borderRadius: "50%" }}>
-              <span className="material-symbols-outlined" style={{ fontSize: 17, color: "#666" }}>logout</span>
+              <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 17, color: "#666" }}>logout</span>
             </button>
           </div>
         ) : (

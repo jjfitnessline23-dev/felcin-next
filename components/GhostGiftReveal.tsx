@@ -112,6 +112,18 @@ function playGhostSound(variant: GhostVariant) {
 
 export default function GhostGiftReveal({ variant, senderName, onDone }: Props) {
   const [phase, setPhase] = useState<"flash" | "reveal" | "hold" | "out">("flash");
+  // Random particle layout generated once per mount (not on every render, which made
+  // the burst jump around on each phase change and is impure during render).
+  const [particles] = useState(() => Array.from({ length: 16 }, (_, i) => {
+    const angle = (i / 16) * 360;
+    const dist = 120 + Math.random() * 80;
+    return {
+      tx: Math.cos((angle * Math.PI) / 180) * dist,
+      ty: Math.sin((angle * Math.PI) / 180) * dist,
+      size: 6 + Math.random() * 8,
+      delay: Math.random() * 0.4,
+    };
+  }));
   const cfg = VARIANTS[variant];
   const onDoneRef = useRef(onDone);
   onDoneRef.current = onDone;
@@ -167,19 +179,14 @@ export default function GhostGiftReveal({ variant, senderName, onDone }: Props) 
       ))}
 
       {/* Particles */}
-      {phase !== "flash" && Array.from({ length: 16 }).map((_, i) => {
-        const angle = (i / 16) * 360;
-        const dist  = 120 + Math.random() * 80;
-        const tx    = Math.cos((angle * Math.PI) / 180) * dist;
-        const ty    = Math.sin((angle * Math.PI) / 180) * dist;
-        const size  = 6 + Math.random() * 8;
+      {phase !== "flash" && particles.map(({ tx, ty, size, delay }, i) => {
         return (
           <div key={i} style={{
             position: "absolute", width: size, height: size, borderRadius: "50%",
             background: i % 2 === 0 ? cfg.primary : cfg.secondary,
             // @ts-expect-error css vars
             "--tx": `${tx}px`, "--ty": `${ty}px`,
-            animation: `particleFly 1.2s ease-out ${Math.random() * 0.4}s forwards`,
+            animation: `particleFly 1.2s ease-out ${delay}s forwards`,
             pointerEvents: "none",
           }} />
         );

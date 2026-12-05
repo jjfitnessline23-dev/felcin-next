@@ -34,6 +34,10 @@ function isVideoReel(reel: Reel): boolean {
   return true;
 }
 
+// Session-wide caches (module scope survives navigating away and back).
+const reelAuthorCache = new Map<string, { name: string; photo: string }>();
+const bookmarkStateCache = new Map<string, boolean>(); // key: `${uid}/${reelId}`
+
 export default function ReelsPage() {
   const { user } = useAuth();
   const router = useRouter();
@@ -57,30 +61,45 @@ export default function ReelsPage() {
 
   const REEL_PAGE = 20;
 
+  // Reels carry denormalized authorName/authorPhoto; only legacy reels missing the name
+  // need a profile lookup, and each author is fetched at most once per session.
   const enrichReels = useCallback(async (raw: Reel[]): Promise<Reel[]> => {
-    return Promise.all(raw.map(async (r) => {
+    const missing = [...new Set(raw.filter((r) => r.authorId && !r.authorName).map((r) => r.authorId))]
+      .filter((uid) => !reelAuthorCache.has(uid));
+    await Promise.all(missing.map(async (uid) => {
       try {
-        const pub = await getDoc(doc(db, "users", r.authorId, "public", "profile"));
-        if (pub.exists()) { const d = pub.data(); return { ...r, authorName: d.displayName || "User", authorPhoto: d.photoURL || "" }; }
-        const root = await getDoc(doc(db, "users", r.authorId));
-        if (root.exists()) { const d = root.data(); return { ...r, authorName: d.displayName || "User", authorPhoto: d.photoURL || "" }; }
+        const pub = await getDoc(doc(db, "users", uid, "public", "profile"));
+        if (pub.exists()) { const d = pub.data(); reelAuthorCache.set(uid, { name: d.displayName || "User", photo: d.photoURL || "" }); return; }
+        const root = await getDoc(doc(db, "users", uid));
+        if (root.exists()) { const d = root.data(); reelAuthorCache.set(uid, { name: d.displayName || "User", photo: d.photoURL || "" }); }
       } catch {}
-      return r;
     }));
+    return raw.map((r) => {
+      if (r.authorName) return r;
+      const c = reelAuthorCache.get(r.authorId);
+      return c ? { ...r, authorName: c.name, authorPhoto: r.authorPhoto || c.photo } : r;
+    });
   }, []);
 
   // Merge (never replace) like/bookmark state so pagination doesn't wipe earlier reels.
+  // Bookmark state is checked per loaded reel (one tiny getDoc each, cached per
+  // session) instead of downloading the user's entire bookmarks collection every load.
   const seedEngagement = useCallback(async (list: Reel[], uid: string) => {
     setLikedIds((prev) => {
       const n = new Set(prev);
       list.forEach((r) => { if (Array.isArray(r.likedBy) && r.likedBy.includes(uid)) n.add(r.id); });
       return n;
     });
-    try {
-      const bm = await getDocs(collection(db, "users", uid, "bookmarks"));
-      const bmIds = new Set(bm.docs.map((d) => d.id));
-      setBookmarkedIds((prev) => { const n = new Set(prev); list.forEach((r) => { if (bmIds.has(r.id)) n.add(r.id); }); return n; });
-    } catch {}
+    const results = await Promise.all(list.map(async (r) => {
+      const key = `${uid}/${r.id}`;
+      if (bookmarkStateCache.has(key)) return [r.id, bookmarkStateCache.get(key)!] as const;
+      try {
+        const s = await getDoc(doc(db, "users", uid, "bookmarks", r.id));
+        bookmarkStateCache.set(key, s.exists());
+        return [r.id, s.exists()] as const;
+      } catch { return [r.id, false] as const; }
+    }));
+    setBookmarkedIds((prev) => { const n = new Set(prev); results.forEach(([id, on]) => { if (on) n.add(id); }); return n; });
   }, []);
 
   useEffect(() => {
@@ -166,24 +185,40 @@ export default function ReelsPage() {
   }
 
   async function handleLike(reel: Reel) {
-    if (!user) return;
+    if (!user) { router.push("/login"); return; }
     const liked = likedIds.has(reel.id);
-    setLikedIds((prev) => { const n = new Set(prev); liked ? n.delete(reel.id) : n.add(reel.id); return n; });
-    setReels((prev) => prev.map((r) => r.id !== reel.id ? r : { ...r, likes: Math.max(0, (r.likes ?? 0) + (liked ? -1 : 1)) }));
-    await updateDoc(doc(db, "reels", reel.id), {
-      likes: increment(liked ? -1 : 1),
-      likedBy: liked ? arrayRemove(user.uid) : arrayUnion(user.uid),
-    }).catch(() => {});
+    const apply = (nowLiked: boolean) => {
+      setLikedIds((prev) => { const n = new Set(prev); if (nowLiked) n.add(reel.id); else n.delete(reel.id); return n; });
+      setReels((prev) => prev.map((r) => r.id !== reel.id ? r : { ...r, likes: Math.max(0, (r.likes ?? 0) + (nowLiked ? 1 : -1)) }));
+    };
+    apply(!liked);
+    try {
+      await updateDoc(doc(db, "reels", reel.id), {
+        likes: increment(liked ? -1 : 1),
+        likedBy: liked ? arrayRemove(user.uid) : arrayUnion(user.uid),
+      });
+    } catch {
+      apply(liked); // roll back the optimistic toggle
+      return;
+    }
     if (!liked) notifyReelAuthor(reel, "like"); // notify only on like, not unlike
   }
 
   async function handleBookmark(reel: Reel) {
-    if (!user) return;
+    if (!user) { router.push("/login"); return; }
     const bm = bookmarkedIds.has(reel.id);
-    setBookmarkedIds((prev) => { const n = new Set(prev); bm ? n.delete(reel.id) : n.add(reel.id); return n; });
+    const set = (on: boolean) => {
+      setBookmarkedIds((prev) => { const n = new Set(prev); if (on) n.add(reel.id); else n.delete(reel.id); return n; });
+      bookmarkStateCache.set(`${user.uid}/${reel.id}`, on);
+    };
+    set(!bm);
     const ref = doc(db, "users", user.uid, "bookmarks", reel.id);
-    if (bm) { await deleteDoc(ref).catch(() => {}); }
-    else { await setDoc(ref, { reelId: reel.id, savedAt: serverTimestamp() }).catch(() => {}); }
+    try {
+      if (bm) await deleteDoc(ref);
+      else await setDoc(ref, { reelId: reel.id, savedAt: serverTimestamp() });
+    } catch {
+      set(bm);
+    }
   }
 
   async function handleRepost(reel: Reel) {
@@ -223,7 +258,12 @@ export default function ReelsPage() {
   async function handleDeleteReel(reel: Reel) {
     if (!user || user.uid !== reel.authorId) return;
     if (!confirm("Delete this reel? This cannot be undone.")) return;
-    await deleteDoc(doc(db, "reels", reel.id)).catch(() => {});
+    try {
+      await deleteDoc(doc(db, "reels", reel.id));
+    } catch {
+      alert("Couldn't delete this reel. Please try again.");
+      return;
+    }
     setReels((prev) => prev.filter((r) => r.id !== reel.id));
   }
 
@@ -249,7 +289,7 @@ export default function ReelsPage() {
   if (reels.length === 0) return (
     <div className="ghost-bg text-center py-24 rounded-3xl mx-4">
       <div className="w-16 h-16 rounded-full flex items-center justify-center mx-auto mb-4" style={{ background: "rgba(255,255,255,0.04)" }}>
-        <span className="material-symbols-outlined" style={{ fontSize: 30, color: "#333" }}>play_circle</span>
+        <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 30, color: "#333" }}>play_circle</span>
       </div>
       <p className="font-semibold mb-1" style={{ color: "#f2f2f2" }}>No reels yet</p>
       <p className="text-sm" style={{ color: "#555" }}>Be the first to post a reel!</p>
@@ -269,7 +309,7 @@ export default function ReelsPage() {
 
               {errorIds.has(reel.id) ? (
                 <div className="w-full h-full flex flex-col items-center justify-center gap-3 px-6 text-center">
-                  <span className="material-symbols-outlined" style={{ fontSize: 40, color: "#333" }}>videocam_off</span>
+                  <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 40, color: "#333" }}>videocam_off</span>
                   <p className="text-sm font-semibold" style={{ color: "#555" }}>Media unavailable</p>
                   <p className="text-xs" style={{ color: "#333" }}>This format may not be supported. Try uploading as MP4.</p>
                   <button
@@ -315,20 +355,20 @@ export default function ReelsPage() {
                 />
               ) : (
                 <div className="w-full h-full flex items-center justify-center">
-                  <span className="material-symbols-outlined" style={{ fontSize: 40, color: "#333" }}>image_not_supported</span>
+                  <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 40, color: "#333" }}>image_not_supported</span>
                 </div>
               )}
 
               {/* Back button — top left */}
-              <button onClick={() => router.back()}
+              <button type="button" aria-label="Back" onClick={() => router.back()}
                 className="absolute flex items-center justify-center border-none cursor-pointer"
                 style={{ top: "calc(env(safe-area-inset-top, 16px) + 8px)", left: 16, width: 40, height: 40, background: "rgba(0,0,0,0.45)", backdropFilter: "blur(8px)", borderRadius: "50%", zIndex: 2 }}>
-                <span className="material-symbols-outlined text-white" style={{ fontSize: 22 }}>arrow_back</span>
+                <span className="material-symbols-outlined text-white" aria-hidden="true" style={{ fontSize: 22 }}>arrow_back</span>
               </button>
 
               {/* Sound toggle — top right */}
               {isVideoReel(reel) && (
-                <button
+                <button type="button" aria-label={globalMuted ? "Unmute" : "Mute"}
                   onClick={() => {
                     const next = !globalMuted;
                     setGlobalMuted(next);
@@ -336,7 +376,7 @@ export default function ReelsPage() {
                   }}
                   className="absolute flex items-center justify-center border-none cursor-pointer"
                   style={{ top: "calc(env(safe-area-inset-top, 16px) + 8px)", right: 16, width: 40, height: 40, background: "rgba(0,0,0,0.45)", backdropFilter: "blur(8px)", borderRadius: "50%", zIndex: 2 }}>
-                  <span className="material-symbols-outlined text-white" style={{ fontSize: 22 }}>
+                  <span className="material-symbols-outlined text-white" aria-hidden="true" style={{ fontSize: 22 }}>
                     {globalMuted ? "volume_off" : "volume_up"}
                   </span>
                 </button>
@@ -345,48 +385,48 @@ export default function ReelsPage() {
               {/* Right side action buttons */}
               <div className="absolute right-4 flex flex-col items-center gap-6" style={{ bottom: "calc(env(safe-area-inset-bottom, 24px) + 80px)", zIndex: 2 }}>
                 {/* Like */}
-                <button onClick={() => handleLike(reel)} className="flex flex-col items-center gap-1 border-none bg-transparent cursor-pointer">
-                  <span className="material-symbols-outlined" style={{ fontSize: 30, color: liked ? "#ef4444" : "#fff", fontVariationSettings: liked ? "'FILL' 1" : "'FILL' 0", filter: "drop-shadow(0 1px 4px rgba(0,0,0,0.7))" }}>favorite</span>
+                <button type="button" aria-label={liked ? "Unlike" : "Like"} aria-pressed={liked} onClick={() => handleLike(reel)} className="flex flex-col items-center gap-1 border-none bg-transparent cursor-pointer">
+                  <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 30, color: liked ? "#ef4444" : "#fff", fontVariationSettings: liked ? "'FILL' 1" : "'FILL' 0", filter: "drop-shadow(0 1px 4px rgba(0,0,0,0.7))" }}>favorite</span>
                   <span className="text-xs font-bold text-white" style={{ textShadow: "0 1px 3px rgba(0,0,0,0.9)" }}>{(typeof reel.likes === "number" && reel.likes > 0) ? reel.likes.toLocaleString() : ""}</span>
                 </button>
                 {/* Comment */}
-                <button className="flex flex-col items-center gap-1 border-none bg-transparent cursor-pointer"
+                <button type="button" aria-label="Comment" className="flex flex-col items-center gap-1 border-none bg-transparent cursor-pointer"
                   onClick={() => document.getElementById(`reel-comment-${reel.id}`)?.focus()}>
-                  <span className="material-symbols-outlined" style={{ fontSize: 30, color: "#fff", filter: "drop-shadow(0 1px 4px rgba(0,0,0,0.7))" }}>chat_bubble</span>
+                  <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 30, color: "#fff", filter: "drop-shadow(0 1px 4px rgba(0,0,0,0.7))" }}>chat_bubble</span>
                   <span className="text-xs font-bold text-white" style={{ textShadow: "0 1px 3px rgba(0,0,0,0.9)" }}>{(typeof reel.comments === "number" && reel.comments > 0) ? reel.comments.toLocaleString() : ""}</span>
                 </button>
                 {/* Repost */}
-                <button onClick={() => handleRepost(reel)} disabled={!!repostingId || repostedIds.has(reel.id)}
+                <button type="button" aria-label={repostedIds.has(reel.id) ? "Reposted" : "Repost"} onClick={() => handleRepost(reel)} disabled={!!repostingId || repostedIds.has(reel.id)}
                   className="flex flex-col items-center gap-1 border-none bg-transparent cursor-pointer">
-                  <span className="material-symbols-outlined" style={{ fontSize: 30, color: repostedIds.has(reel.id) ? "var(--fx-accent-2)" : "#fff", fontVariationSettings: repostedIds.has(reel.id) ? "'FILL' 1" : "'FILL' 0", filter: "drop-shadow(0 1px 4px rgba(0,0,0,0.7))" }}>repeat</span>
+                  <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 30, color: repostedIds.has(reel.id) ? "var(--fx-accent-2)" : "#fff", fontVariationSettings: repostedIds.has(reel.id) ? "'FILL' 1" : "'FILL' 0", filter: "drop-shadow(0 1px 4px rgba(0,0,0,0.7))" }}>repeat</span>
                   {(reel.repostCount ?? 0) > 0 && <span className="text-xs font-bold text-white" style={{ textShadow: "0 1px 3px rgba(0,0,0,0.9)" }}>{(reel.repostCount ?? 0).toLocaleString()}</span>}
                 </button>
                 {/* Share */}
-                <button onClick={() => handleShareReel(reel)}
+                <button type="button" aria-label="Share" onClick={() => handleShareReel(reel)}
                   className="flex flex-col items-center gap-1 border-none bg-transparent cursor-pointer">
-                  <span className="material-symbols-outlined" style={{ fontSize: 30, color: "#fff", filter: "drop-shadow(0 1px 4px rgba(0,0,0,0.7))" }}>ios_share</span>
+                  <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 30, color: "#fff", filter: "drop-shadow(0 1px 4px rgba(0,0,0,0.7))" }}>ios_share</span>
                   {(reel.shareCount ?? 0) > 0 && <span className="text-xs font-bold text-white" style={{ textShadow: "0 1px 3px rgba(0,0,0,0.9)" }}>{(reel.shareCount ?? 0).toLocaleString()}</span>}
                 </button>
                 {/* Bookmark */}
-                <button onClick={() => handleBookmark(reel)} className="flex flex-col items-center gap-1 border-none bg-transparent cursor-pointer">
-                  <span className="material-symbols-outlined" style={{ fontSize: 30, color: "#fff", fontVariationSettings: bookmarked ? "'FILL' 1" : "'FILL' 0", filter: "drop-shadow(0 1px 4px rgba(0,0,0,0.7))" }}>bookmark</span>
+                <button type="button" aria-label={bookmarked ? "Remove bookmark" : "Bookmark"} aria-pressed={bookmarked} onClick={() => handleBookmark(reel)} className="flex flex-col items-center gap-1 border-none bg-transparent cursor-pointer">
+                  <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 30, color: "#fff", fontVariationSettings: bookmarked ? "'FILL' 1" : "'FILL' 0", filter: "drop-shadow(0 1px 4px rgba(0,0,0,0.7))" }}>bookmark</span>
                 </button>
                 {/* Views (display only) */}
                 {(reel.viewCount ?? 0) > 0 && (
                   <div className="flex flex-col items-center gap-1">
-                    <span className="material-symbols-outlined" style={{ fontSize: 28, color: "#fff", filter: "drop-shadow(0 1px 4px rgba(0,0,0,0.7))" }}>visibility</span>
+                    <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 28, color: "#fff", filter: "drop-shadow(0 1px 4px rgba(0,0,0,0.7))" }}>visibility</span>
                     <span className="text-xs font-bold text-white" style={{ textShadow: "0 1px 3px rgba(0,0,0,0.9)" }}>{fmtCount(reel.viewCount!)}</span>
                   </div>
                 )}
                 {/* Delete — only shown to the reel author */}
                 {user?.uid === reel.authorId && (
-                  <button onClick={() => handleDeleteReel(reel)}
+                  <button type="button" aria-label="Delete reel" onClick={() => handleDeleteReel(reel)}
                     className="flex flex-col items-center gap-1 border-none bg-transparent cursor-pointer">
-                    <span className="material-symbols-outlined" style={{ fontSize: 28, color: "#ef4444", filter: "drop-shadow(0 1px 4px rgba(0,0,0,0.7))" }}>delete</span>
+                    <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 28, color: "#ef4444", filter: "drop-shadow(0 1px 4px rgba(0,0,0,0.7))" }}>delete</span>
                   </button>
                 )}
                 {/* Author avatar */}
-                <Link href={`/user-profile?uid=${reel.authorId}`}>
+                <Link href={`/user-profile?uid=${reel.authorId}`} aria-label={`${reel.authorName || "User"} profile`}>
                   {reel.authorPhoto
                     ? <img src={reel.authorPhoto} alt="" className="rounded-full object-cover" style={{ width: 36, height: 36, border: "2px solid #fff" }} />
                     : <div className="rounded-full flex items-center justify-center text-xs font-bold" style={{ width: 36, height: 36, background: "#333", color: "#fff", border: "2px solid #fff" }}>{init}</div>}
@@ -415,6 +455,7 @@ export default function ReelsPage() {
                   onChange={(e) => setCommentTexts((p) => ({ ...p, [reel.id]: e.target.value }))}
                   onKeyDown={(e) => e.key === "Enter" && sendComment(reel)}
                   placeholder="Add a comment…"
+                  aria-label="Add a comment"
                   className="flex-1 px-4 py-2.5 rounded-full outline-none text-sm"
                   style={{ background: "rgba(255,255,255,0.12)", border: "1px solid rgba(255,255,255,0.15)", color: "#fff" }}
                 />

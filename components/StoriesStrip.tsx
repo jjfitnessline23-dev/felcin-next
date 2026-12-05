@@ -1,32 +1,13 @@
 "use client";
 
 import { useState, useEffect, useRef } from "react";
-import { collection, query, orderBy, limit, onSnapshot, doc, getDoc, setDoc, deleteDoc, addDoc, updateDoc, increment, arrayUnion, arrayRemove, serverTimestamp } from "@/lib/db";
+import { collection, query, limit, onSnapshot, doc, setDoc, deleteDoc, addDoc, updateDoc, increment, arrayUnion, arrayRemove, serverTimestamp } from "@/lib/db";
 import { db } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth";
 import { sendNotification } from "@/lib/notify";
+import { useStoryGroups, type Story, type UserStories } from "@/hooks/useStoryGroups";
 import Link from "next/link";
 
-interface Story {
-  id: string;
-  authorId: string;
-  authorName?: string;
-  authorPhoto?: string;
-  mediaUrl?: string;
-  contentType?: string;
-  mimeType?: string;
-  expiresAt?: { seconds: number };
-  likes?: number;
-  likedBy?: string[];
-  comments?: number;
-}
-
-interface UserStories {
-  authorId: string;
-  authorName: string;
-  authorPhoto: string;
-  stories: Story[];
-}
 interface StoryViewer { id: string; uid?: string; displayName?: string; photoURL?: string; viewedAt?: { seconds: number }; }
 
 function timeAgo(seconds: number) {
@@ -52,7 +33,7 @@ const STORY_DURATION = 5000;
 
 export default function StoriesStrip() {
   const { user } = useAuth();
-  const [groups, setGroups] = useState<UserStories[]>([]);
+  const { groups } = useStoryGroups();
   const [activeGroup, setActiveGroup] = useState<UserStories | null>(null);
   const [activeIdx, setActiveIdx] = useState(0);
   const [progress, setProgress] = useState(0);
@@ -69,54 +50,6 @@ export default function StoriesStrip() {
   const progressRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const storyVideoRef = useRef<HTMLVideoElement>(null);
   const goNextRef = useRef<() => void>(() => {});
-
-  useEffect(() => {
-    const q = query(collection(db, "posts"), orderBy("createdAt", "desc"), limit(200));
-    return onSnapshot(q, async (snap) => {
-      try {
-      const now = Date.now();
-      const raw: Story[] = snap.docs
-        .map((d) => ({ id: d.id, ...(d.data() as Omit<Story, "id">) }))
-        .filter((s) => {
-          if (!(s as unknown as Record<string, unknown>)["isStory"]) return false;
-          if ((s as unknown as Record<string, unknown>)["status"] === "scheduled") return false;
-          if (!s.expiresAt) return true;
-          return s.expiresAt.seconds * 1000 > now;
-        });
-
-      const uidSet = [...new Set(raw.map((s) => s.authorId).filter(Boolean))];
-      const profileMap = new Map<string, { name: string; photo: string }>();
-      await Promise.all(
-        uidSet.map(async (uid) => {
-          try {
-            const snap2 = await getDoc(doc(db, "users", uid, "public", "profile"));
-            if (snap2.exists()) {
-              const d = snap2.data();
-              profileMap.set(uid, { name: d.displayName || d.username || "User", photo: d.photoURL || "" });
-              return;
-            }
-            const root = await getDoc(doc(db, "users", uid));
-            if (root.exists()) {
-              const d = root.data();
-              profileMap.set(uid, { name: d.displayName || d.username || "User", photo: d.photoURL || "" });
-            }
-          } catch {}
-        })
-      );
-
-      const groupMap = new Map<string, UserStories>();
-      for (const s of raw) {
-        const profile = profileMap.get(s.authorId);
-        const enriched = { ...s, authorName: profile?.name || "User", authorPhoto: profile?.photo || "" };
-        if (!groupMap.has(s.authorId)) {
-          groupMap.set(s.authorId, { authorId: s.authorId, authorName: enriched.authorName, authorPhoto: enriched.authorPhoto, stories: [] });
-        }
-        groupMap.get(s.authorId)!.stories.push(enriched);
-      }
-      setGroups([...groupMap.values()]);
-      } catch {}
-    }, () => {});
-  }, []);
 
   useEffect(() => {
     if (!activeGroup) return;

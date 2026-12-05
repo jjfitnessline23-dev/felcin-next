@@ -5,6 +5,7 @@ import { collection, collectionGroup, ownerUidOf, getDocs, query, limit } from "
 import { db } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth";
 import PageHeader from "@/components/PageHeader";
+import { getCountFromServer } from "@/lib/dbExtras";
 
 interface NemesisUser { uid: string; workoutCount: number; }
 
@@ -24,8 +25,8 @@ export default function NemesisPage() {
     async function load() {
       try {
         // Count own workout logs
-        const mySnap = await getDocs(collection(db, "users", user!.uid, "workoutLogs"));
-        const mine = mySnap.size;
+        const mySnap = await getCountFromServer(collection(db, "users", user!.uid, "workoutLogs"));
+        const mine = mySnap.data().count;
         setMyCount(mine);
 
         // Fetch other users

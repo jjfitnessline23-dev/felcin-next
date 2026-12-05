@@ -237,14 +237,14 @@ export default function PageClient() {
     }).catch(() => router.replace("/"));
 
     initialLoadDone.current = false;
-    // No orderBy — serverTimestamp() causes pending docs to be excluded from ordered queries.
-    // Sort client-side so comments appear immediately on send. Limit to 500 — beyond that
-    // a popular post would crash the client loading tens of thousands of comments.
-    const q = query(collection(db, col, postId, "comments"), limit(500));
+    // Newest 500 comments (ordered so the limit keeps the latest, not arbitrary docs).
+    // Pending local writes are still included via latency compensation; reading with
+    // serverTimestamps:"estimate" gives them a real time so they sort to the bottom.
+    const q = query(collection(db, col, postId, "comments"), orderBy("createdAt", "desc"), limit(500));
     const unsub = onSnapshot(q, (snap) => {
       setComments(
         snap.docs
-          .map((d) => ({ id: d.id, ...(d.data() as Omit<Comment, "id">) }))
+          .map((d) => ({ id: d.id, ...(d.data({ serverTimestamps: "estimate" }) as Omit<Comment, "id">) }))
           .sort((a, b) => (a.createdAt?.seconds ?? 0) - (b.createdAt?.seconds ?? 0))
       );
       if (initialLoadDone.current) {

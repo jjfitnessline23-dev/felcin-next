@@ -81,7 +81,8 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
-  maximumScale: 1,
+  // No maximumScale / userScalable=false: users must be able to pinch-zoom (WCAG 1.4.4).
+  // iOS focus auto-zoom is prevented instead by ≥16px form fields (see globals.css).
   viewportFit: "cover",
   themeColor: "#000000",
   interactiveWidget: "resizes-content",

@@ -19,6 +19,7 @@ import StreakChip from "@/components/StreakChip";
 import { useStreak } from "@/hooks/useStreak";
 import { useUnreadCount } from "@/hooks/useUnreadCount";
 import { sanitizePost } from "@/lib/sanitize";
+import { primeEngagement } from "@/lib/engagementCache";
 
 export interface Post {
   id: string; authorId: string; isStory?: boolean; authorName?: string; authorPhoto?: string;
@@ -314,14 +315,19 @@ export default function HomeClient({ initialPosts = [] }: { initialPosts?: Post[
   const loadMore = useCallback(async () => {
     if (!lastDoc || loadingMore || !hasMore) return;
     setLoadingMore(true);
-    const snap = await getDocs(query(collection(db, "posts"), orderBy("createdAt", "desc"), startAfter(lastDoc), limit(PAGE_SIZE)));
-    const raw: Post[] = snap.docs.map((d) => sanitizePost(d.data() as Record<string, unknown>, d.id) as unknown as Post)
-      .filter((p) => p.status !== "scheduled" && !p.isStory && (p.maxViews == null || (p.viewCount ?? 0) < p.maxViews));
-    const enriched = await enrichWithAuthor(raw);
-    setPosts((prev) => { const ids = new Set(prev.map((p) => p.id)); return [...prev, ...enriched.filter((p) => !ids.has(p.id))]; });
-    setLastDoc(snap.docs[snap.docs.length - 1] ?? null);
-    setHasMore(snap.docs.length === PAGE_SIZE);
-    setLoadingMore(false);
+    try {
+      const snap = await getDocs(query(collection(db, "posts"), orderBy("createdAt", "desc"), startAfter(lastDoc), limit(PAGE_SIZE)));
+      const raw: Post[] = snap.docs.map((d) => sanitizePost(d.data() as Record<string, unknown>, d.id) as unknown as Post)
+        .filter((p) => p.status !== "scheduled" && !p.isStory && (p.maxViews == null || (p.viewCount ?? 0) < p.maxViews));
+      const enriched = await enrichWithAuthor(raw);
+      setPosts((prev) => { const ids = new Set(prev.map((p) => p.id)); return [...prev, ...enriched.filter((p) => !ids.has(p.id))]; });
+      setLastDoc(snap.docs[snap.docs.length - 1] ?? null);
+      setHasMore(snap.docs.length === PAGE_SIZE);
+    } catch {
+      // Keep hasMore so the sentinel can retry on the next scroll.
+    } finally {
+      setLoadingMore(false);
+    }
   }, [lastDoc, loadingMore, hasMore]);
 
   useEffect(() => {
@@ -341,7 +347,7 @@ export default function HomeClient({ initialPosts = [] }: { initialPosts?: Post[
         const ids = followSnap.docs.map((d) => d.id);
         setFollowingIds(ids);
         if (ids.length === 0) { setFollowingLoading(false); return; }
-        const results = await Promise.all(chunkArray(ids, 30).map((c) => getDocs(query(collection(db, "posts"), where("authorId", "in", c), limit(100)))));
+        const results = await Promise.all(chunkArray(ids, 30).map((c) => getDocs(query(collection(db, "posts"), where("authorId", "in", c), orderBy("createdAt", "desc"), limit(100)))));
         const raw: Post[] = results.flatMap((s) => s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Post, "id">) })))
           .filter((p) => p.status !== "scheduled" && !p.isStory && (p.maxViews == null || (p.viewCount ?? 0) < p.maxViews))
           .sort((a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0));
@@ -359,6 +365,11 @@ export default function HomeClient({ initialPosts = [] }: { initialPosts?: Post[
   };
   const activeBadge = userBadge ? badgeIcons[userBadge] : null;
 
+  // Batch each card's bookmark/repost lookups into a few `in` queries. Called during
+  // render (idempotent: already-cached or in-flight ids are skipped) so the batch is
+  // registered before the PostCards' own effects run and fall back to per-card reads.
+  if (user?.uid) primeEngagement(user.uid, (tab === "foryou" ? posts : followingPosts).map((p) => p.id));
+
   return (
     <div className="max-w-xl mx-auto pb-10">
 
@@ -369,8 +380,8 @@ export default function HomeClient({ initialPosts = [] }: { initialPosts?: Post[
           <span className="font-bold text-xl tracking-tight" style={{ color: "#f2f2f2" }}>Felcin</span>
         </div>
         <div className="flex items-center gap-3">
-          <Link href="/notifications" className="relative flex items-center justify-center" style={{ width: 36, height: 36 }}>
-            <span className="material-symbols-outlined" style={{ fontSize: 24, color: unread > 0 ? "#f2f2f2" : "#555", fontVariationSettings: unread > 0 ? "'FILL' 1" : "'FILL' 0" }}>notifications</span>
+          <Link href="/notifications" aria-label={unread > 0 ? `Notifications, ${unread} unread` : "Notifications"} className="relative flex items-center justify-center" style={{ width: 36, height: 36 }}>
+            <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 24, color: unread > 0 ? "#f2f2f2" : "#555", fontVariationSettings: unread > 0 ? "'FILL' 1" : "'FILL' 0" }}>notifications</span>
             {unread > 0 && (
               <span className="absolute top-0.5 right-0.5 min-w-[14px] h-3.5 rounded-full flex items-center justify-center text-[8px] font-bold text-white px-0.5" style={{ background: "#ef4444" }}>
                 {unread > 9 ? "9+" : unread}
@@ -378,12 +389,13 @@ export default function HomeClient({ initialPosts = [] }: { initialPosts?: Post[
             )}
           </Link>
           {/* Tab toggle */}
-          <div className="relative flex items-center rounded-full cursor-pointer select-none"
-            style={{ background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.08)", padding: 2 }}
-            onClick={() => setTab(tab === "foryou" ? "following" : "foryou")}>
-            <div style={{ position: "absolute", top: 2, bottom: 2, left: tab === "foryou" ? 2 : "calc(50% + 1px)", width: "calc(50% - 3px)", background: "#fff", borderRadius: 999, transition: "left 0.2s ease" }} />
-            <span className="relative z-10 text-xs font-semibold" style={{ width: 68, textAlign: "center", padding: "4px 0", color: tab === "foryou" ? "#000" : "#555", transition: "color 0.15s" }}>For You</span>
-            <span className="relative z-10 text-xs font-semibold" style={{ width: 68, textAlign: "center", padding: "4px 0", color: tab === "following" ? "#000" : "#555", transition: "color 0.15s" }}>Following</span>
+          <div role="group" aria-label="Feed" className="relative flex items-center rounded-full select-none"
+            style={{ background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.08)", padding: 2 }}>
+            <div aria-hidden="true" style={{ position: "absolute", top: 2, bottom: 2, left: tab === "foryou" ? 2 : "calc(50% + 1px)", width: "calc(50% - 3px)", background: "#fff", borderRadius: 999, transition: "left 0.2s ease" }} />
+            <button type="button" aria-pressed={tab === "foryou"} onClick={() => setTab("foryou")}
+              className="relative z-10 text-xs font-semibold border-none bg-transparent cursor-pointer" style={{ width: 68, textAlign: "center", padding: "4px 0", color: tab === "foryou" ? "#000" : "#555", transition: "color 0.15s" }}>For You</button>
+            <button type="button" aria-pressed={tab === "following"} onClick={() => setTab("following")}
+              className="relative z-10 text-xs font-semibold border-none bg-transparent cursor-pointer" style={{ width: 68, textAlign: "center", padding: "4px 0", color: tab === "following" ? "#000" : "#555", transition: "color 0.15s" }}>Following</button>
           </div>
         </div>
       </div>
@@ -404,7 +416,7 @@ export default function HomeClient({ initialPosts = [] }: { initialPosts?: Post[
             <p className="text-xs font-bold tracking-widest" style={{ color: "#444" }}>{getGreeting().toUpperCase()}</p>
             {activeBadge && (
               <div className="flex items-center gap-1 px-2 py-0.5 rounded-full" style={{ background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.1)" }}>
-                <span className="material-symbols-outlined" style={{ fontSize: 10, color: activeBadge.color, fontVariationSettings: "'FILL' 1" }}>{activeBadge.icon}</span>
+                <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 10, color: activeBadge.color, fontVariationSettings: "'FILL' 1" }}>{activeBadge.icon}</span>
                 <span className="text-[9px] font-bold capitalize" style={{ color: activeBadge.color }}>{userBadge?.replace("_", " ")}</span>
               </div>
             )}
@@ -422,13 +434,13 @@ export default function HomeClient({ initialPosts = [] }: { initialPosts?: Post[
             <Link href="/creator"
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold border-none cursor-pointer"
               style={{ background: "#fff", color: "#000" }}>
-              <span className="material-symbols-outlined" style={{ fontSize: 13 }}>add_circle</span>
+              <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 13 }}>add_circle</span>
               Create
             </Link>
             <Link href="/ghost"
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold border-none cursor-pointer"
               style={{ background: "rgba(167,139,250,0.15)", color: "#a78bfa", border: "1px solid rgba(167,139,250,0.25)" }}>
-              <span className="material-symbols-outlined" style={{ fontSize: 13, fontVariationSettings: "'FILL' 1" }}>sprint</span>
+              <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 13, fontVariationSettings: "'FILL' 1" }}>sprint</span>
               Ghost Workout
             </Link>
           </div>
@@ -443,7 +455,7 @@ export default function HomeClient({ initialPosts = [] }: { initialPosts?: Post[
               className="flex flex-col items-center gap-1.5 py-2.5 rounded-2xl no-underline"
               style={{ background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.07)" }}>
               <div className="w-9 h-9 rounded-xl flex items-center justify-center" style={{ background: `${ql.color}18` }}>
-                <span className="material-symbols-outlined" style={{ fontSize: 18, color: ql.color, fontVariationSettings: "'FILL' 1" }}>{ql.icon}</span>
+                <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 18, color: ql.color, fontVariationSettings: "'FILL' 1" }}>{ql.icon}</span>
               </div>
               <span className="text-[10px] font-semibold" style={{ color: "#666" }}>{ql.label}</span>
             </Link>
@@ -514,7 +526,7 @@ export default function HomeClient({ initialPosts = [] }: { initialPosts?: Post[
                 <div style={{ height: 3, background: "linear-gradient(90deg,#7C3AED,#a78bfa)" }} />
                 <div className="p-3">
                   <div className="w-8 h-8 rounded-xl flex items-center justify-center mb-2.5" style={{ background: "rgba(167,139,250,0.15)", border: "1px solid rgba(167,139,250,0.25)" }}>
-                    <span className="material-symbols-outlined" style={{ fontSize: 17, color: "#a78bfa", fontVariationSettings: "'FILL' 1" }}>sprint</span>
+                    <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 17, color: "#a78bfa", fontVariationSettings: "'FILL' 1" }}>sprint</span>
                   </div>
                   <p className="text-xs font-bold mb-1 truncate" style={{ color: "#f2f2f2" }}>{w.title}</p>
                   <p className="text-[10px]" style={{ color: "#555" }}>
@@ -549,20 +561,20 @@ export default function HomeClient({ initialPosts = [] }: { initialPosts?: Post[
             <div className="flex flex-col gap-5">{[1,2,3].map((i) => <PostCardSkeleton key={i} />)}</div>
           ) : forYouError && posts.length === 0 ? (
             <div className="ghost-bg text-center py-20 rounded-3xl">
-              <span className="material-symbols-outlined" style={{ fontSize: 48, display: "block", marginBottom: 12, color: "#4a3030" }}>error_outline</span>
+              <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 48, display: "block", marginBottom: 12, color: "#4a3030" }}>error_outline</span>
               <p className="text-lg font-semibold mb-1" style={{ color: "#f1f1f1" }}>Couldn&apos;t load the feed</p>
               <p className="text-sm mb-5" style={{ color: "#555" }}>Check your connection and try again.</p>
               <button onClick={() => { setLoading(true); loadForYou(); }}
                 className="inline-flex items-center gap-2 px-6 py-3 rounded-full font-bold text-sm border-none cursor-pointer"
                 style={{ background: "rgba(255,255,255,0.08)", color: "#f2f2f2", border: "1px solid rgba(255,255,255,0.12)" }}>
-                <span className="material-symbols-outlined" style={{ fontSize: 16 }}>refresh</span>
+                <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 16 }}>refresh</span>
                 Retry
               </button>
             </div>
           ) : posts.length === 0 ? (
             <div className="flex flex-col gap-3 py-8">
               <div className="text-center pb-4">
-                <span className="material-symbols-outlined" style={{ fontSize: 40, display: "block", marginBottom: 10, color: "#333" }}>photo_camera</span>
+                <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 40, display: "block", marginBottom: 10, color: "#333" }}>photo_camera</span>
                 <p className="text-base font-semibold mb-1" style={{ color: "#f1f1f1" }}>Nothing here yet</p>
                 <p className="text-sm" style={{ color: "#888" }}>Be the first to share something or explore creators.</p>
               </div>
@@ -574,12 +586,12 @@ export default function HomeClient({ initialPosts = [] }: { initialPosts?: Post[
               ].map((l) => (
                 <Link key={l.href} href={l.href} className="flex items-center gap-3 px-4 py-3.5 rounded-2xl no-underline"
                   style={{ background: "#131313", border: "1px solid rgba(255,255,255,0.07)" }}>
-                  <span className="material-symbols-outlined" style={{ fontSize: 20, color: "#555", fontVariationSettings: "'FILL' 1" }}>{l.icon}</span>
+                  <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 20, color: "#555", fontVariationSettings: "'FILL' 1" }}>{l.icon}</span>
                   <div className="flex-1">
                     <p className="text-sm font-semibold" style={{ color: "#f2f2f2" }}>{l.title}</p>
                     <p className="text-xs" style={{ color: "#555" }}>{l.sub}</p>
                   </div>
-                  <span className="material-symbols-outlined" style={{ fontSize: 16, color: "#333" }}>chevron_right</span>
+                  <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 16, color: "#333" }}>chevron_right</span>
                 </Link>
               ))}
             </div>
@@ -603,13 +615,13 @@ export default function HomeClient({ initialPosts = [] }: { initialPosts?: Post[
         {tab === "following" && (
           followingError ? (
             <div className="ghost-bg text-center py-20 rounded-3xl">
-              <span className="material-symbols-outlined" style={{ fontSize: 48, display: "block", marginBottom: 12, color: "#4a3030" }}>error_outline</span>
+              <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 48, display: "block", marginBottom: 12, color: "#4a3030" }}>error_outline</span>
               <p className="text-lg font-semibold mb-1" style={{ color: "#f1f1f1" }}>Couldn&apos;t load your feed</p>
               <p className="text-sm mb-5" style={{ color: "#555" }}>Something went wrong. Please try again.</p>
               <button onClick={() => { setFollowingError(false); setFollowingIds(null); }}
                 className="inline-flex items-center gap-2 px-6 py-3 rounded-full font-bold text-sm border-none cursor-pointer"
                 style={{ background: "rgba(255,255,255,0.08)", color: "#f2f2f2", border: "1px solid rgba(255,255,255,0.12)" }}>
-                <span className="material-symbols-outlined" style={{ fontSize: 16 }}>refresh</span>
+                <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 16 }}>refresh</span>
                 Retry
               </button>
             </div>
@@ -617,18 +629,18 @@ export default function HomeClient({ initialPosts = [] }: { initialPosts?: Post[
             <div className="flex flex-col gap-5">{[1,2,3].map((i) => <PostCardSkeleton key={i} />)}</div>
           ) : followingIds?.length === 0 ? (
             <div className="ghost-bg text-center py-20 rounded-3xl">
-              <span className="material-symbols-outlined" style={{ fontSize: 48, display: "block", marginBottom: 12, color: "#2a2a2a" }}>group</span>
+              <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 48, display: "block", marginBottom: 12, color: "#2a2a2a" }}>group</span>
               <p className="text-lg font-semibold mb-1" style={{ color: "#f1f1f1" }}>Follow someone first</p>
               <p className="text-sm" style={{ color: "#555" }}>Explore creators and follow them to see their posts here.</p>
               <Link href="/explore" className="inline-flex items-center gap-2 mt-5 px-6 py-3 rounded-full font-bold text-sm no-underline"
                 style={{ background: "rgba(255,255,255,0.08)", color: "#f2f2f2", border: "1px solid rgba(255,255,255,0.12)" }}>
-                <span className="material-symbols-outlined" style={{ fontSize: 16 }}>explore</span>
+                <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 16 }}>explore</span>
                 Explore
               </Link>
             </div>
           ) : followingPosts.length === 0 ? (
             <div className="ghost-bg text-center py-20 rounded-3xl">
-              <span className="material-symbols-outlined" style={{ fontSize: 48, display: "block", marginBottom: 12, color: "#2a2a2a" }}>photo_camera</span>
+              <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 48, display: "block", marginBottom: 12, color: "#2a2a2a" }}>photo_camera</span>
               <p className="text-lg font-semibold mb-1" style={{ color: "#f1f1f1" }}>No posts yet</p>
               <p className="text-sm" style={{ color: "#555" }}>People you follow haven&apos;t posted yet.</p>
             </div>

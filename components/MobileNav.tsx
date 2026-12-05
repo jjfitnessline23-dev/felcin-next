@@ -158,7 +158,7 @@ export default function MobileNav() {
               }}
               className="flex-1 flex flex-col items-center justify-center gap-0.5 py-2.5"
               style={{ color: tab.active ? activeColor : inactiveColor }}>
-              <span className="material-symbols-outlined" style={{
+              <span className="material-symbols-outlined" aria-hidden="true" style={{
                 fontSize: 24,
                 fontVariationSettings: tab.active ? "'FILL' 1, 'wght' 500" : "'FILL' 0, 'wght' 400",
               }}>{tab.icon}</span>
@@ -167,7 +167,8 @@ export default function MobileNav() {
           );
         })}
 
-        <button onClick={() => { setOpen(true); window.history.pushState({ drawerOpen: true }, ""); }}
+        <button type="button" aria-label={unread > 0 ? `Me, menu, ${unread} unread notifications` : "Me, menu"} aria-expanded={open} aria-haspopup="dialog"
+          onClick={() => { setOpen(true); window.history.pushState({ drawerOpen: true }, ""); }}
           className="flex-1 flex flex-col items-center justify-center gap-1 py-2.5 border-none bg-transparent cursor-pointer relative">
           <div className="relative">
             {photoURL ? (
@@ -231,9 +232,9 @@ export default function MobileNav() {
                 <p className="text-xs" style={{ color: "#555" }}>View profile</p>
               </div>
             </Link>
-            <Link href="/settings" onClick={() => setOpen(false)}
+            <Link href="/settings" onClick={() => setOpen(false)} aria-label="Settings"
               className="btn-glass w-9 h-9 rounded-full flex items-center justify-center shrink-0">
-              <span className="material-symbols-outlined" style={{ fontSize: 17, color: "#666" }}>settings</span>
+              <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 17, color: "#666" }}>settings</span>
             </Link>
           </div>
         </div>
@@ -248,7 +249,7 @@ export default function MobileNav() {
             <div className="absolute inset-0 pointer-events-none" style={{ background: "radial-gradient(ellipse at left, rgba(167,139,250,0.12) 0%, transparent 65%)" }} />
             <div className="relative w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
               style={{ background: "rgba(167,139,250,0.15)", border: "1px solid rgba(167,139,250,0.3)" }}>
-              <span className="material-symbols-outlined" style={{ fontSize: 20, color: "#a78bfa", fontVariationSettings: "'FILL' 1" }}>bar_chart</span>
+              <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 20, color: "#a78bfa", fontVariationSettings: "'FILL' 1" }}>bar_chart</span>
             </div>
             <div className="relative flex-1 min-w-0">
               <p className="text-sm font-black" style={{ color: "#f2f2f2" }}>Dashboard</p>
@@ -256,7 +257,7 @@ export default function MobileNav() {
             </div>
             <div className="relative flex items-center gap-1.5 px-2.5 py-1 rounded-full shrink-0"
               style={{ background: "rgba(167,139,250,0.1)", border: "1px solid rgba(167,139,250,0.25)" }}>
-              <span className="material-symbols-outlined" style={{ fontSize: 11, color: "#a78bfa" }}>trending_up</span>
+              <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 11, color: "#a78bfa" }}>trending_up</span>
               <span className="text-[10px] font-bold" style={{ color: "#a78bfa" }}>STATS</span>
             </div>
           </Link>
@@ -275,7 +276,7 @@ export default function MobileNav() {
                       borderRight: idx < quickActions.length - 1 ? "1px solid rgba(255,255,255,0.07)" : "none",
                     }}>
                     <span className="relative">
-                      <span className="material-symbols-outlined" style={{ fontSize: 24, fontVariationSettings: active ? "'FILL' 1" : "'FILL' 0" }}>
+                      <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 24, fontVariationSettings: active ? "'FILL' 1" : "'FILL' 0" }}>
                         {item.icon}
                       </span>
                       {item.badge && unread > 0 && (
@@ -305,7 +306,7 @@ export default function MobileNav() {
                     <Link key={item.href} href={item.href} onClick={() => setOpen(false)}
                       className="flex items-center gap-2.5 px-3 py-3 rounded-xl"
                       style={{ background: active ? "rgba(255,255,255,0.08)" : "rgba(255,255,255,0.03)", color: active ? "#fff" : "#888" }}>
-                      <span className="material-symbols-outlined shrink-0" style={{ fontSize: 19, fontVariationSettings: active ? "'FILL' 1" : "'FILL' 0" }}>
+                      <span className="material-symbols-outlined shrink-0" aria-hidden="true" style={{ fontSize: 19, fontVariationSettings: active ? "'FILL' 1" : "'FILL' 0" }}>
                         {item.icon}
                       </span>
                       <span className="text-sm font-medium flex-1 truncate">{item.label}</span>
@@ -325,7 +326,7 @@ export default function MobileNav() {
                 className="flex items-center gap-3 px-4 py-3.5 rounded-2xl relative overflow-hidden"
                 style={{ background: "linear-gradient(135deg, rgba(124,58,237,0.1), rgba(168,85,247,0.08))", border: "1px solid rgba(124,58,237,0.2)" }}>
                 <div style={{ width: 36, height: 36, borderRadius: 10, background: "rgba(124,58,237,0.15)", border: "1px solid rgba(124,58,237,0.3)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
-                  <span className="material-symbols-outlined" style={{ fontSize: 18, color: "#a78bfa", fontVariationSettings: "'FILL' 1" }}>ads_click</span>
+                  <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 18, color: "#a78bfa", fontVariationSettings: "'FILL' 1" }}>ads_click</span>
                 </div>
                 <div className="flex-1">
                   <p className="text-sm font-bold" style={{ color: "#f2f2f2" }}>Advertise</p>
@@ -342,7 +343,7 @@ export default function MobileNav() {
               <Link href="/admin" onClick={() => setOpen(false)}
                 className="flex items-center gap-3 px-3 py-3 rounded-xl"
                 style={{ background: pathname.startsWith("/admin") ? "rgba(239,68,68,0.1)" : "transparent", color: "#f87171" }}>
-                <span className="material-symbols-outlined" style={{ fontSize: 20 }}>admin_panel_settings</span>
+                <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 20 }}>admin_panel_settings</span>
                 <span className="text-sm font-medium">Admin Panel</span>
               </Link>
             </div>
@@ -351,10 +352,10 @@ export default function MobileNav() {
 
         {/* Sign out */}
         <div className="px-4 py-3 shrink-0" style={{ borderTop: "1px solid rgba(255,255,255,0.06)" }}>
-          <button onClick={handleSignOut}
+          <button type="button" onClick={handleSignOut}
             className="btn-glass w-full flex items-center justify-center gap-2 py-3 rounded-xl text-sm font-semibold border-none cursor-pointer"
             style={{ color: "#777" }}>
-            <span className="material-symbols-outlined" style={{ fontSize: 17 }}>logout</span>
+            <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 17 }}>logout</span>
             Sign out
           </button>
         </div>

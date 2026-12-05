@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { collection, query, orderBy, onSnapshot, doc, getDoc } from "@/lib/db";
+import { collection, query, orderBy, limit, onSnapshot, doc, getDoc } from "@/lib/db";
 import { db } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth";
 import PostCard from "@/components/PostCard";
@@ -10,28 +10,47 @@ import { PostCardSkeleton } from "@/components/SkeletonCard";
 
 interface Post { id: string; authorId: string; authorName?: string; authorPhoto?: string; caption?: string; text?: string; mediaUrl?: string; contentType?: string; mimeType?: string; likes?: number; comments?: number; likedBy?: string[]; createdAt?: { seconds: number } | null; }
 
+const PAGE = 50;
+// postId → post data (null = deleted). Module scope so revisits don't re-read.
+const bookmarkedPostCache = new Map<string, Post | null>();
+
 export default function BookmarksPage() {
   const { user } = useAuth();
   const [posts, setPosts] = useState<Post[]>([]);
   const [loading, setLoading] = useState(true);
+  const [pageLimit, setPageLimit] = useState(PAGE);
+  const [hasMore, setHasMore] = useState(false);
 
+  // Live listener on the newest `pageLimit` bookmarks. Post/reel docs are fetched only
+  // for ids we haven't seen (module cache), so a bookmark change no longer re-reads
+  // every saved post. "Load more" widens the window by another PAGE.
   useEffect(() => {
     if (!user) return;
-    const q = query(collection(db, "users", user.uid, "bookmarks"), orderBy("savedAt", "desc"));
-    return onSnapshot(q, async (snap) => {
-      const fetched = await Promise.all(snap.docs.map(async (d) => {
+    let seq = 0;
+    let cancelled = false;
+    const q = query(collection(db, "users", user.uid, "bookmarks"), orderBy("savedAt", "desc"), limit(pageLimit));
+    const unsub = onSnapshot(q, async (snap) => {
+      const mySeq = ++seq;
+      const marks = snap.docs.map((d) => ({ id: d.id, isReel: !!d.data().reelId }));
+      await Promise.all(marks.filter((m) => !bookmarkedPostCache.has(m.id)).map(async (m) => {
         try {
-          // A bookmark id can be a post OR a reel — check both (reels were invisible before).
-          const s = await getDoc(doc(db, "posts", d.id));
-          if (s.exists()) return { id: s.id, ...(s.data() as Omit<Post, "id">) };
-          const r = await getDoc(doc(db, "reels", d.id));
-          return r.exists() ? { id: r.id, ...(r.data() as Omit<Post, "id">) } : null;
-        } catch { return null; }
+          // A bookmark id can be a post OR a reel; reels bookmarks carry reelId, so try
+          // the likely collection first.
+          const order = m.isReel ? ["reels", "posts"] : ["posts", "reels"];
+          for (const col of order) {
+            const s = await getDoc(doc(db, col, m.id));
+            if (s.exists()) { bookmarkedPostCache.set(m.id, { id: s.id, ...(s.data() as Omit<Post, "id">) }); return; }
+          }
+          bookmarkedPostCache.set(m.id, null); // deleted post
+        } catch { /* leave uncached; retried on next snapshot */ }
       }));
-      setPosts(fetched.filter(Boolean) as Post[]);
+      if (cancelled || mySeq !== seq) return;
+      setPosts(marks.map((m) => bookmarkedPostCache.get(m.id)).filter(Boolean) as Post[]);
+      setHasMore(snap.docs.length >= pageLimit);
       setLoading(false);
-    }, () => setLoading(false));
-  }, [user]);
+    }, () => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; unsub(); };
+  }, [user, pageLimit]);
 
   return (
     <div className="max-w-xl mx-auto pb-10 overflow-x-hidden">
@@ -89,7 +108,14 @@ export default function BookmarksPage() {
               <span className="text-xs font-black tracking-widest" style={{ color: "#444" }}>SAVED · {posts.length}</span>
               <div style={{ flex: 1, height: 1, background: "rgba(245,158,11,0.15)" }} />
             </div>
-            {posts.map((p) => <PostCard key={p.id} post={p} />)}
+            {posts.map((p) => <PostCard key={p.id} post={p} bookmarked />)}
+            {hasMore && (
+              <button type="button" onClick={() => setPageLimit((n) => n + PAGE)}
+                className="mx-auto px-6 py-2.5 rounded-full text-sm font-bold border-none cursor-pointer"
+                style={{ background: "rgba(245,158,11,0.1)", color: "#f59e0b", border: "1px solid rgba(245,158,11,0.2)" }}>
+                Load more
+              </button>
+            )}
           </div>
         )}
       </div>

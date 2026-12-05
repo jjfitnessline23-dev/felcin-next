@@ -3,7 +3,7 @@
 import { useState, useEffect } from "react";
 import {
   doc, collection, query, onSnapshot, addDoc, serverTimestamp, updateDoc,
-  increment, deleteDoc, arrayUnion, arrayRemove, getDoc, limit,
+  increment, deleteDoc, arrayUnion, arrayRemove, getDoc, limit, orderBy,
 } from "@/lib/db";
 import { db, OWNER_UIDS } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth";
@@ -121,11 +121,11 @@ export default function CommentThread({ col, parentId, parentAuthorId }: { col: 
 
   useEffect(() => {
     if (!parentId) return;
-    // No orderBy — serverTimestamp() leaves a brief null, which drops pending docs from
-    // ordered queries. Sort client-side so a new comment shows instantly.
-    const unsub = onSnapshot(query(collection(db, col, parentId, "comments"), limit(500)), (snap) => {
+    // Newest 500 comments, displayed oldest-first. Pending local writes stay in the
+    // result via latency compensation; "estimate" gives them a time so they sort last.
+    const unsub = onSnapshot(query(collection(db, col, parentId, "comments"), orderBy("createdAt", "desc"), limit(500)), (snap) => {
       setComments(
-        snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Comment, "id">) }))
+        snap.docs.map((d) => ({ id: d.id, ...(d.data({ serverTimestamps: "estimate" }) as Omit<Comment, "id">) }))
           .sort((a, b) => (a.createdAt?.seconds ?? 0) - (b.createdAt?.seconds ?? 0))
       );
     }, () => {});

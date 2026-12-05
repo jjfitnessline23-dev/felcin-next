@@ -178,7 +178,7 @@ export default function ProtectedLayout({ children }: { children: React.ReactNod
       <OfflineBanner />
       <EmailVerifyBanner />
       <Sidebar />
-      <main className="lg:pl-60 pb-16 lg:pb-0 min-h-screen" style={{ width: "100%", paddingTop: "env(safe-area-inset-top, 0px)" }}>
+      <main className="lg:pl-60 pb-[calc(64px_+_env(safe-area-inset-bottom,0px))] lg:pb-0 min-h-screen" style={{ width: "100%", paddingTop: "env(safe-area-inset-top, 0px)" }}>
         <div className="w-full lg:max-w-[430px] lg:mx-auto">
           <ErrorBoundary>{children}</ErrorBoundary>
         </div>
