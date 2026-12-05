@@ -4,7 +4,7 @@ import { useState, useRef, useCallback, useEffect, useLayoutEffect } from "react
 import { uploadToCloudinary } from "@/lib/cloudinary";
 import { Capacitor } from "@capacitor/core";
 import { useRouter, useSearchParams } from "next/navigation";
-import { collection, addDoc, setDoc, serverTimestamp, Timestamp, getDocs, getDoc, doc, limit, query } from "@/lib/db";
+import { collection, collectionGroup, ownerUidOf, addDoc, setDoc, serverTimestamp, Timestamp, getDocs, getDoc, doc, limit, query } from "@/lib/db";
 import { ref, uploadBytesResumable, getDownloadURL } from "firebase/storage";
 import { db, storage } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth";
@@ -98,11 +98,12 @@ export default function CreatorPage() {
     const load = async () => {
       let users = allUsers;
       if (!users) {
-        const snap = await getDocs(query(collection(db, "users"), limit(200)));
-        users = snap.docs.map((d) => {
+        // Public profiles (users/{uid}/public/profile) — root user docs aren't listable.
+        const snap = await getDocs(query(collectionGroup(db, "public"), limit(200)));
+        users = snap.docs.filter((d) => d.id === "profile").map((d) => {
           const data = d.data();
-          return { uid: d.id, displayName: data.displayName || data.username || "", photoURL: data.photoURL || "" };
-        }).filter((u) => u.uid !== user?.uid);
+          return { uid: ownerUidOf(d), displayName: data.displayName || data.username || "", photoURL: data.photoURL || "" };
+        }).filter((u) => u.uid && u.uid !== user?.uid);
         setAllUsers(users);
       }
       const q = collabSearch.toLowerCase();

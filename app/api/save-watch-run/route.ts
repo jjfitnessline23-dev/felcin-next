@@ -1,20 +1,32 @@
 export const dynamic = "force-dynamic";
 import { NextRequest, NextResponse } from "next/server";
 import { getAdminApp } from "@/lib/firebaseAdmin";
+import { rateLimit } from "@/lib/rateLimit";
+import { resolveWatchUid } from "@/lib/watchAuth";
+
+const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
 
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json();
-    const { uid, secret, distance, duration, avgPace, coordinates, name, activityType, calories, heartRate } = body;
+    const body = await req.json().catch(() => null);
+    if (!body || typeof body !== "object") return NextResponse.json({ error: "Invalid body" }, { status: 400 });
+    const { distance, duration, avgPace, coordinates, name, activityType, calories, heartRate } = body;
 
-    // Validate shared secret
-    const expectedSecret = process.env.WATCH_SYNC_SECRET;
-    if (!expectedSecret || secret !== expectedSecret) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    // uid comes from the per-pairing Bearer token (or, while allowed, the legacy secret).
+    const uid = await resolveWatchUid(req, body);
+    if (!uid) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
+    if (typeof distance !== "number" || !Number.isFinite(distance) || distance < 0 ||
+        typeof duration !== "number" || !Number.isFinite(duration) || duration <= 0) {
+      return NextResponse.json({ error: "Missing required fields" }, { status: 400 });
+    }
+    // Keep the doc well under Firestore's 1 MiB limit.
+    if (coordinates != null && (!Array.isArray(coordinates) || coordinates.length > 20_000)) {
+      return NextResponse.json({ error: "Invalid coordinates" }, { status: 400 });
     }
 
-    if (!uid || typeof distance !== "number" || typeof duration !== "number" || duration <= 0) {
-      return NextResponse.json({ error: "Missing required fields" }, { status: 400 });
+    if (!(await rateLimit(`save-watch-run:${uid}`, 20, 60_000))) {
+      return NextResponse.json({ error: "Too many requests" }, { status: 429 });
     }
 
     const app = getAdminApp();
@@ -31,29 +43,30 @@ export async function POST(req: NextRequest) {
     const bestPace = routes.filter(r => r.avgPace > 0 && r.distance >= 500)
                            .reduce((m, r) => Math.min(m, r.avgPace), Infinity);
 
+    const pace = num(avgPace);
     const isDistancePR = distance > 100 && distance > maxDist;
-    const isPacePR     = distance >= 500 && avgPace > 0 && avgPace < bestPace;
+    const isPacePR     = distance >= 500 && pace > 0 && pace < bestPace;
 
     const docData = {
       distance,
       duration,
-      avgPace:      avgPace || 0,
-      name:         name || "Watch Run",
+      avgPace:      pace,
+      name:         typeof name === "string" && name.trim() ? name.slice(0, 100) : "Watch Run",
       coordinates:  coordinates || [],
       date:         new Date(),
       isDistancePR,
       isPacePR,
       source:       "apple_watch",
-      calories:     calories || 0,
-      heartRate:    heartRate || 0,
-      activityType: activityType || "run",
+      calories:     num(calories),
+      heartRate:    num(heartRate),
+      activityType: activityType === "cycle" ? "cycle" : (typeof activityType === "string" ? activityType.slice(0, 20) : "run"),
     };
 
     const ref = await db.collection("users").doc(uid).collection(col).add(docData);
 
     return NextResponse.json({ ok: true, id: ref.id, isDistancePR, isPacePR });
-  } catch (e: any) {
+  } catch (e) {
     console.error("[save-watch-run]", e);
-    return NextResponse.json({ error: e.message }, { status: 500 });
+    return NextResponse.json({ error: "Server error" }, { status: 500 });
   }
 }

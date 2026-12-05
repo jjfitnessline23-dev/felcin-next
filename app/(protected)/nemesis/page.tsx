@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { collection, getDocs, query, limit } from "@/lib/db";
+import { collection, collectionGroup, ownerUidOf, getDocs, query, limit } from "@/lib/db";
 import { db } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth";
 import PageHeader from "@/components/PageHeader";
@@ -29,14 +29,16 @@ export default function NemesisPage() {
         setMyCount(mine);
 
         // Fetch other users
-        const usersSnap = await getDocs(query(collection(db, "users"), limit(50)));
+        // Public profiles carry workoutCount; root user docs aren't listable.
+        const usersSnap = await getDocs(query(collectionGroup(db, "public"), limit(50)));
         const candidates: NemesisUser[] = [];
         for (const d of usersSnap.docs) {
-          if (d.id === user!.uid) continue;
+          const uid = d.id === "profile" ? ownerUidOf(d) : "";
+          if (!uid || uid === user!.uid) continue;
           const data = d.data();
           const wc = typeof data.workoutCount === "number" ? data.workoutCount : 0;
           if (wc >= mine * 1.1 && wc <= mine * 1.4) {
-            candidates.push({ uid: d.id, workoutCount: wc });
+            candidates.push({ uid, workoutCount: wc });
           }
         }
 

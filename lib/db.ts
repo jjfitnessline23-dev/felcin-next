@@ -224,6 +224,16 @@ export function collectionGroup(dbInst: unknown, collectionId: string): CollRef 
   return { __capPath: collectionId, __capColl: true, __capIsGroup: true } as unknown as CollRef;
 }
 
+// Owner uid of a users/{uid}/<sub>/<doc> snapshot (e.g. a collectionGroup("public")
+// result). Works on web (ref.parent.parent) and native (ref.__capPath).
+export function ownerUidOf(snap: { ref: DocRef }): string {
+  const r = snap.ref as DocRef & { __capPath?: string };
+  const webId = r.parent?.parent?.id;
+  if (typeof webId === "string" && webId) return webId;
+  const parts = (r.__capPath || r.path || "").split("/");
+  return parts[0] === "users" && parts.length >= 4 ? parts[1] : "";
+}
+
 // ─── Query builders ───────────────────────────────────────────────────────────
 export function query(ref: unknown, ...constraints: unknown[]): CapQuery | ReturnType<typeof fs.query> {
   if (!IS_CAP) return fs.query(ref as Parameters<typeof fs.query>[0], ...(constraints as Parameters<typeof fs.query>[1][]));
@@ -304,7 +314,8 @@ export async function getDocs(queryOrRef: unknown): Promise<QuerySnap> {
     const r = await FirebaseFirestore.getCollection({ reference: q.__capPath, compositeFilter, queryConstraints } as unknown as Parameters<typeof FirebaseFirestore.getCollection>[0]);
     snapshots = (r.snapshots || []) as unknown as Record<string, unknown>[];
   }
-  const docs = snapshots.map(s => makeSnap(s, `${q.__capPath}/${s.id}`));
+  // Prefer the native full path (collection-group results live under different parents).
+  const docs = snapshots.map(s => makeSnap(s, (typeof s.path === "string" && s.path) || `${q.__capPath}/${s.id}`));
   return { docs, empty: docs.length === 0, size: docs.length, forEach: (fn: (d: QueryDocumentSnapshot) => void) => docs.forEach(fn) };
 }
 

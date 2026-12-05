@@ -59,13 +59,13 @@ export default function OnboardingPage() {
     const userProfile = {
       displayName: user.displayName || deriveNameFromEmail(user.email || ""),
       photoURL: user.photoURL || "",
-      email: user.email || "",
       createdAt: serverTimestamp(),
     };
     try {
       await Promise.all([
         setDoc(doc(db, "users", user.uid), userProfile, { merge: true }),
         setDoc(doc(db, "users", user.uid, "public", "profile"), userProfile, { merge: true }),
+        setDoc(doc(db, "users", user.uid, "settings", "private"), { email: user.email || "" }, { merge: true }),
         setDoc(doc(db, "users", user.uid, "settings", "onboarding"), {
           completed: true, interests, completedAt: serverTimestamp(),
         }),

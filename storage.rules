@@ -2,92 +2,136 @@ rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
 
+    function isAuth() {
+      return request.auth != null;
+    }
+
+    // Raster images only. SVG (image/svg+xml) can carry script and must never be
+    // accepted anywhere — it would be stored XSS if ever served from our origin.
+    function isSafeImage() {
+      return request.resource.contentType.matches('image/.*')
+          && !request.resource.contentType.matches('image/svg.*');
+    }
+
+    function isVideo() {
+      return request.resource.contentType.matches('video/.*');
+    }
+
+    function isAudio() {
+      return request.resource.contentType.matches('audio/.*');
+    }
+
+    // Chat ids are `[uidA, uidB].sort().join("_")`, so membership can be checked from
+    // the path alone (no cross-service Firestore read, and works on the very first
+    // upload before the chat doc exists).
+    function isChatMember(chatId) {
+      return isAuth() && request.auth.uid in chatId.split('_');
+    }
+
     // Avatar uploads — only the owner can write, 10 MB max, images only
     match /uploads/avatars/{userId}/{fileName} {
       allow read: if true;
-      allow write: if request.auth != null
+      allow write: if isAuth()
                    && request.auth.uid == userId
                    && request.resource.size < 10 * 1024 * 1024
-                   && request.resource.contentType.matches('image/.*');
+                   && isSafeImage();
+      allow delete: if isAuth() && request.auth.uid == userId;
     }
 
-    // Progress photos — only the owner can write, 15 MB max, images only
+    // Progress photos — private to the owner, 15 MB max, images only
     match /uploads/progress/{userId}/{fileName} {
-      allow read: if true;
-      allow write: if request.auth != null
+      allow read: if isAuth() && request.auth.uid == userId;
+      allow write: if isAuth()
                    && request.auth.uid == userId
                    && request.resource.size < 15 * 1024 * 1024
-                   && request.resource.contentType.matches('image/.*');
+                   && isSafeImage();
+      allow delete: if isAuth() && request.auth.uid == userId;
     }
 
-    // User media uploads — only the owner can write to their own folder
+    // User media uploads — public by direct path, but only the owner may list a folder
     match /uploads/media/{userId}/{fileName} {
-      allow read: if true;
-      allow write: if request.auth != null
+      allow get: if true;
+      allow list: if isAuth() && request.auth.uid == userId;
+      allow write: if isAuth()
                    && request.auth.uid == userId
                    && request.resource.size < 500 * 1024 * 1024
-                   && (request.resource.contentType.matches('image/.*')
-                       || request.resource.contentType.matches('video/.*'));
+                   && (isSafeImage() || isVideo());
+      allow delete: if isAuth() && request.auth.uid == userId;
     }
 
     // Ad media uploads — only the advertiser can write to their folder
     match /ads/{userId}/{fileName} {
       allow read: if true;
-      allow write: if request.auth != null
+      allow write: if isAuth()
                    && request.auth.uid == userId
                    && request.resource.size < 500 * 1024 * 1024
-                   && (request.resource.contentType.matches('image/.*')
-                       || request.resource.contentType.matches('video/.*'));
+                   && (isSafeImage() || isVideo());
+      allow delete: if isAuth() && request.auth.uid == userId;
     }
 
-    // Chat image attachments — any authenticated user can upload, 25 MB max, images only
+    // Chat image attachments — only the two chat participants; create-only, 25 MB, images
     match /chat-media/{chatId}/{fileName} {
-      allow read: if request.auth != null;
-      allow write: if request.auth != null
-                   && request.resource.size < 25 * 1024 * 1024
-                   && request.resource.contentType.matches('image/.*');
+      allow read: if isChatMember(chatId);
+      allow create: if isChatMember(chatId)
+                    && request.resource.size < 25 * 1024 * 1024
+                    && isSafeImage();
+      allow update, delete: if false;
     }
 
-    // Chat voice messages — any authenticated user can upload, 10 MB max, audio only
+    // Chat voice messages — only the two chat participants; create-only, 10 MB, audio
     match /chat-audio/{chatId}/{fileName} {
-      allow read: if request.auth != null;
-      allow write: if request.auth != null
-                   && request.resource.size < 10 * 1024 * 1024
-                   && request.resource.contentType.matches('audio/.*');
+      allow read: if isChatMember(chatId);
+      allow create: if isChatMember(chatId)
+                    && request.resource.size < 10 * 1024 * 1024
+                    && isAudio();
+      allow update, delete: if false;
     }
 
     // AI Studio — image/video transforms, owner read/write only
     match /ai-studio/{userId}/{fileName} {
-      allow read: if request.auth != null && request.auth.uid == userId;
-      allow write: if request.auth != null
+      allow read: if isAuth() && request.auth.uid == userId;
+      allow write: if isAuth()
                    && request.auth.uid == userId
-                   && request.resource.size < 50 * 1024 * 1024;
+                   && request.resource.size < 50 * 1024 * 1024
+                   && (isSafeImage() || isVideo());
+      allow delete: if isAuth() && request.auth.uid == userId;
     }
 
     // Profile pictures (legacy path from older app versions)
     match /profilePictures/{userId}/{fileName} {
       allow read: if true;
-      allow write: if request.auth != null
+      allow write: if isAuth()
                    && request.auth.uid == userId
                    && request.resource.size < 10 * 1024 * 1024
-                   && request.resource.contentType.matches('image/.*');
+                   && isSafeImage();
+      allow delete: if isAuth() && request.auth.uid == userId;
     }
 
     // Post videos (legacy path from older app versions)
     match /videos/{userId}/{fileName} {
       allow read: if true;
-      allow write: if request.auth != null
+      allow write: if isAuth()
                    && request.auth.uid == userId
                    && request.resource.size < 200 * 1024 * 1024
-                   && request.resource.contentType.matches('video/.*');
+                   && isVideo();
+      allow delete: if isAuth() && request.auth.uid == userId;
     }
 
-    // Podcast episode audio — any authenticated user can upload, 200 MB max, audio only
-    match /uploads/podcasts/{fileName} {
+    // Podcast episode audio — per-host folder, 200 MB max, audio only
+    match /uploads/podcasts/{userId}/{fileName} {
       allow read: if true;
-      allow write: if request.auth != null
+      allow write: if isAuth()
+                   && request.auth.uid == userId
                    && request.resource.size < 200 * 1024 * 1024
-                   && request.resource.contentType.matches('audio/.*');
+                   && isAudio();
+      allow delete: if isAuth() && request.auth.uid == userId;
+    }
+
+    // Legacy flat podcast path (uploads/podcasts/<file>) — existing episodes stay
+    // playable, but nobody can overwrite or delete them anymore.
+    match /uploads/podcasts/{fileName} {
+      allow get: if true;
+      allow list, write: if false;
     }
 
     // Watermarked videos + thumbnails — written by Cloud Functions, read by anyone

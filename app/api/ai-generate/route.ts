@@ -3,12 +3,15 @@ export const maxDuration = 60;
 
 import { NextRequest, NextResponse } from "next/server";
 import { getAdminApp } from "@/lib/firebaseAdmin";
+import { rateLimit } from "@/lib/rateLimit";
 
 const REPLICATE_API = "https://api.replicate.com/v1";
 
 // Model paths — version resolved dynamically at runtime so it never goes stale
 const IMAGE_MODEL = "stability-ai/stable-diffusion-img2img";
 const VIDEO_MODEL = "anotherjesse/zeroscope-v2-xl";
+
+const GENERIC_ERROR = "Generation failed. Please try again.";
 
 async function verifyUser(req: NextRequest): Promise<string | null> {
   try {
@@ -21,11 +24,36 @@ async function verifyUser(req: NextRequest): Promise<string | null> {
   } catch { return null; }
 }
 
+// Only fetch source images from Felcin's own Storage buckets or our Cloudinary
+// account — never an arbitrary URL (SSRF / using us as a fetch proxy).
+const FELCIN_BUCKETS = ["felcin.firebasestorage.app", "felcin.appspot.com"];
+function isAllowedImageUrl(raw: string): boolean {
+  let u: URL;
+  try { u = new URL(raw); } catch { return false; }
+  if (u.protocol !== "https:" || u.port) return false;
+  if (u.hostname === "firebasestorage.googleapis.com") {
+    return FELCIN_BUCKETS.some((b) => u.pathname.startsWith(`/v0/b/${b}/o/`));
+  }
+  if (u.hostname === "storage.googleapis.com") {
+    return FELCIN_BUCKETS.some((b) => u.pathname.startsWith(`/${b}/`));
+  }
+  if (u.hostname === "res.cloudinary.com") {
+    const cloud = process.env.CLOUDINARY_CLOUD_NAME;
+    return cloud ? u.pathname.startsWith(`/${cloud}/`) : true;
+  }
+  return false;
+}
+
+const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
+
 async function urlToBase64(url: string): Promise<string> {
-  const res = await fetch(url);
+  const res = await fetch(url, { redirect: "error" });
+  if (!res.ok) throw new Error("source fetch failed");
+  const mime = (res.headers.get("content-type") || "image/jpeg").split(";")[0].trim();
+  if (!mime.startsWith("image/") || mime.includes("svg")) throw new Error("source is not an image");
   const buf = await res.arrayBuffer();
+  if (buf.byteLength > MAX_IMAGE_BYTES) throw new Error("source too large");
   const b64 = Buffer.from(buf).toString("base64");
-  const mime = res.headers.get("content-type") || "image/jpeg";
   return `data:${mime};base64,${b64}`;
 }
 
@@ -49,7 +77,7 @@ async function createPrediction(version: string, input: Record<string, unknown>,
       body: JSON.stringify({ version, input }),
     });
     if (res.status === 429) {
-      const retryAfter = parseInt(res.headers.get("retry-after") || "10", 10);
+      const retryAfter = Math.min(parseInt(res.headers.get("retry-after") || "10", 10) || 10, 15);
       await new Promise((r) => setTimeout(r, retryAfter * 1000));
       continue;
     }
@@ -62,10 +90,19 @@ export async function POST(req: NextRequest) {
   const uid = await verifyUser(req);
   if (!uid) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
+  // Each call costs real Replicate money — cap per user.
+  if (!(await rateLimit(`ai-generate:${uid}`, 5, 60_000)) ||
+      !(await rateLimit(`ai-generate-day:${uid}`, 50, 86_400_000))) {
+    return NextResponse.json({ error: "Too many requests — try again later" }, { status: 429 });
+  }
+
   const key = process.env.REPLICATE_API_KEY;
   if (!key) return NextResponse.json({ error: "AI not configured" }, { status: 500 });
 
-  const { type, imageUrl, prompt, style, strength } = await req.json();
+  const body = await req.json().catch(() => ({}));
+  const { type, imageUrl, style } = body ?? {};
+  const prompt = typeof body?.prompt === "string" ? body.prompt.slice(0, 500) : "";
+  const strength = typeof body?.strength === "number" && body.strength >= 0 && body.strength <= 1 ? body.strength : undefined;
 
   const stylePrompts: Record<string, string> = {
     anime:      "anime style, vibrant colors, detailed, Studio Ghibli inspired",
@@ -83,6 +120,9 @@ export async function POST(req: NextRequest) {
   try {
     if (type === "image") {
       if (!imageUrl) return NextResponse.json({ error: "No image provided" }, { status: 400 });
+      if (typeof imageUrl !== "string" || !isAllowedImageUrl(imageUrl)) {
+        return NextResponse.json({ error: "Unsupported image source" }, { status: 400 });
+      }
 
       const [b64, version] = await Promise.all([
         urlToBase64(imageUrl),
@@ -100,7 +140,7 @@ export async function POST(req: NextRequest) {
       const prediction = await res.json();
       if (!res.ok) {
         console.error("[ai-generate] image prediction error:", prediction);
-        return NextResponse.json({ error: prediction.detail || JSON.stringify(prediction) }, { status: 500 });
+        return NextResponse.json({ error: GENERIC_ERROR }, { status: 500 });
       }
 
       const result = await pollPrediction(prediction.id, key);
@@ -122,7 +162,7 @@ export async function POST(req: NextRequest) {
       const prediction = await res.json();
       if (!res.ok) {
         console.error("[ai-generate] video prediction error:", prediction);
-        return NextResponse.json({ error: prediction.detail || JSON.stringify(prediction) }, { status: 500 });
+        return NextResponse.json({ error: GENERIC_ERROR }, { status: 500 });
       }
 
       const result = await pollPrediction(prediction.id, key);
@@ -130,21 +170,24 @@ export async function POST(req: NextRequest) {
     }
 
     return NextResponse.json({ error: "Invalid type" }, { status: 400 });
-  } catch (e: any) {
-    console.error("[ai-generate] exception:", e.message);
-    return NextResponse.json({ error: e.message }, { status: 500 });
+  } catch (e: unknown) {
+    console.error("[ai-generate] exception:", e instanceof Error ? e.message : e);
+    return NextResponse.json({ error: GENERIC_ERROR }, { status: 500 });
   }
 }
 
 async function pollPrediction(id: string, key: string, maxAttempts = 18): Promise<{ output: string | string[] | null; status: string; error?: string }> {
   for (let i = 0; i < maxAttempts; i++) {
     await new Promise((r) => setTimeout(r, 3000));
-    const res = await fetch(`${REPLICATE_API}/predictions/${id}`, {
+    const res = await fetch(`${REPLICATE_API}/predictions/${encodeURIComponent(id)}`, {
       headers: { Authorization: `Token ${key}` },
     });
     const data = await res.json();
     if (data.status === "succeeded") return { output: data.output, status: "succeeded" };
-    if (data.status === "failed") return { output: null, status: "failed", error: data.error };
+    if (data.status === "failed") {
+      console.error("[ai-generate] prediction failed:", data.error);
+      return { output: null, status: "failed", error: GENERIC_ERROR };
+    }
   }
   return { output: null, status: "timeout", error: "Generation took too long. Try a lower strength or simpler style." };
 }

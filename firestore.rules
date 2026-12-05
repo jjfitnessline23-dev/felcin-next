@@ -13,21 +13,99 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function onlyEngagementFields() {
-      return request.resource.data.diff(resource.data).affectedKeys()
-        .hasOnly(['likes', 'likedBy', 'comments', 'repostCount', 'viewCount', 'shareCount']);
+    // Keys this write adds/changes/removes. On create (no existing doc) that is every
+    // key in the new doc, so one helper covers create + update.
+    function changedKeys() {
+      return resource == null
+        ? request.resource.data.keys()
+        : request.resource.data.diff(resource.data).affectedKeys();
     }
 
-    // A comment can only ever be mutated to add/remove a like (any authed user) — nothing else.
+    function onlyChanges(keys) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys);
+    }
+
+    // Numeric change of a counter field (missing = 0).
+    function delta(field) {
+      return request.resource.data.get(field, 0) - resource.data.get(field, 0);
+    }
+
+    // Exactly one counter field moved by +1 (or -1 when allowDown) and nothing else.
+    function counterStep(field, allowDown) {
+      return onlyChanges([field]) && (delta(field) == 1 || (allowDown && delta(field) == -1));
+    }
+
+    // A like/unlike by the caller: likedBy gains (or loses) exactly the caller's uid and
+    // likes moves by exactly +1 (or -1) in the same write. This is precisely what
+    // { likes: increment(±1), likedBy: arrayUnion/arrayRemove(uid) } produces.
+    function isLikeToggle() {
+      let before = resource.data.get('likedBy', []).toSet();
+      let after = request.resource.data.get('likedBy', []).toSet();
+      let added = after.difference(before);
+      let removed = before.difference(after);
+      return onlyChanges(['likes', 'likedBy']) && (
+        (added == [request.auth.uid].toSet() && removed.size() == 0 && delta('likes') == 1) ||
+        (removed == [request.auth.uid].toSet() && added.size() == 0 && delta('likes') == -1)
+      );
+    }
+
+    // Engagement any signed-in user may apply to a post/reel.
+    function isEngagementUpdate() {
+      return isLikeToggle()
+          || counterStep('comments', true)
+          || counterStep('shareCount', false)
+          || counterStep('repostCount', false);
+    }
+
+    // Counters + server-only fields an author may never set directly on their post/reel.
+    // (viewCount is written by /api/record-view; boost* by /api/boost-verify; ai* by the
+    // moderation cron — all via the Admin SDK.)
+    function postProtectedKeys() {
+      return ['authorId', 'likes', 'likedBy', 'comments', 'repostCount', 'viewCount', 'shareCount',
+              'boosted', 'boostExpiresAt', 'boostSessionId', 'boostReach', 'boostTier',
+              'aiModerated', 'aiModeratedAt', 'ppvUnlocks', 'ppvUnlockedBy', 'unlockedBy'];
+    }
+
+    // New posts/reels start with zeroed counters and no server-only fields.
+    function newPostOk() {
+      let d = request.resource.data;
+      return d.authorId == request.auth.uid
+          && d.get('likes', 0) == 0
+          && d.get('likedBy', []).size() == 0
+          && d.get('comments', 0) == 0
+          && d.get('viewCount', 0) == 0
+          && d.get('shareCount', 0) == 0
+          && d.get('repostCount', 0) == 0
+          && !d.keys().hasAny(['boosted', 'boostExpiresAt', 'boostSessionId', 'boostReach', 'boostTier',
+                               'aiModerated', 'aiModeratedAt', 'ppvUnlocks', 'ppvUnlockedBy', 'unlockedBy'])
+          && optString('text', 2200)
+          && optString('caption', 2200)
+          && d.keys().size() <= 30;
+    }
+
+    function authorUpdateOk() {
+      return request.auth.uid == resource.data.authorId
+          && !changedKeys().hasAny(postProtectedKeys());
+    }
+
+    // A comment can only ever be mutated to add/remove the caller's own like — nothing else.
     function onlyCommentLike() {
-      return request.resource.data.diff(resource.data).affectedKeys()
-        .hasOnly(['likes', 'likedBy']);
+      return isLikeToggle();
     }
 
     // The comment's own author may edit its text (and the edited marker) — nothing else.
     function commentTextEditByAuthor() {
       return request.auth.uid == resource.data.authorId
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'editedAt']);
+        && onlyChanges(['text', 'editedAt'])
+        && validText('text', 2000);
+    }
+
+    function newCommentOk() {
+      return request.resource.data.authorId == request.auth.uid
+          && validText('text', 2000)
+          && request.resource.data.get('likes', 0) == 0
+          && request.resource.data.get('likedBy', []).size() == 0
+          && request.resource.data.keys().size() <= 15;
     }
 
     // Validates a text field exists, is a string, and is within maxLen characters
@@ -37,23 +115,56 @@ service cloud.firestore {
           && request.resource.data[field].size() <= maxLen;
     }
 
+    function optString(field, maxLen) {
+      return !(field in request.resource.data)
+          || request.resource.data[field] == null
+          || (request.resource.data[field] is string && request.resource.data[field].size() <= maxLen);
+    }
+
+    // ── User profile field policy ──
+    // Written ONLY by the Admin SDK (ban/moderation, follow counts, view counts,
+    // Stripe-verified entitlements, payout account). Clients may never set them.
+    // 'email' is private: it lives in users/{uid}/settings/private, never on readable docs.
+    function userServerFields() {
+      return ['banned', 'banType', 'banUntil', 'violations', 'bioModerated',
+              'followersCount', 'followingCount', 'totalViews', 'monthlyViews',
+              'premium', 'premiumSubscriptionId',
+              'badgeActive', 'badgeSubscriptionId', 'badgeLabel', 'badgeCancelAtPeriodEnd',
+              'verified', 'stripeAccountId', 'role', 'admin', 'isAdmin', 'email'];
+    }
+
+    // Free, self-selectable emoji badges (profile-settings). Paid badge ids
+    // ("verified", "creator", ...) are written only by the Stripe verify/webhook routes.
+    function freeBadges() {
+      return ['', '🔥 Lit', '⚡ Elite', '🏆 Legend', '💪 Grind', '🌟 Star'];
+    }
+
+    function badgeWriteOk() {
+      return !changedKeys().hasAny(['badge'])
+          || request.resource.data.get('badge', '') in freeBadges();
+    }
+
+    // Collection-group read of public profiles (users/{uid}/public/profile) — used by
+    // explore people-search, creator collab search and nemesis instead of listing root
+    // user docs.
+    match /{path=**}/public/{doc} {
+      allow read: if true;
+    }
+
     // ── Posts ──
     match /posts/{postId} {
       allow read: if true; // public: logged-out visitors can browse the feed read-only
-      allow create: if isAuth()
-                    && request.resource.data.authorId == request.auth.uid
-                    && (!('text' in request.resource.data) || validText('text', 2200))
-                    && request.resource.data.keys().size() <= 30;
+      allow create: if isAuth() && newPostOk();
       allow update: if isAuth() && (
-        request.auth.uid == resource.data.authorId ||
-        onlyEngagementFields() ||
+        authorUpdateOk() ||
+        isEngagementUpdate() ||
         isAdmin()
       );
       allow delete: if isAuth() && (request.auth.uid == resource.data.authorId || isAdmin());
 
       match /comments/{commentId} {
         allow read: if true; // public: comments visible to logged-out browsers
-        allow create: if isAuth() && request.resource.data.authorId == request.auth.uid;
+        allow create: if isAuth() && newCommentOk();
         allow delete: if isAuth() && (request.auth.uid == resource.data.authorId || isAdmin());
         allow update: if isAuth() && (onlyCommentLike() || commentTextEditByAuthor());
       }
@@ -71,54 +182,96 @@ service cloud.firestore {
           get(/databases/$(database)/documents/posts/$(postId)).data.authorId == request.auth.uid || isAdmin()
         );
       }
+
+      // PPV unlock records — server-written (Stripe webhook / ppv-verify, Admin SDK).
+      match /ppvUnlocks/{uid} {
+        allow read: if isAuth() && (request.auth.uid == uid || isAdmin());
+        allow write: if false;
+      }
+      match /purchases/{uid} {
+        allow read: if isAuth() && (request.auth.uid == uid || isAdmin());
+        allow write: if false;
+      }
     }
 
     // ── Reels ──
     match /reels/{reelId} {
       allow read: if true; // public: logged-out visitors can browse reels read-only
-      allow create: if isAuth() && request.resource.data.authorId == request.auth.uid;
+      allow create: if isAuth() && newPostOk();
       allow update: if isAuth() && (
-        request.auth.uid == resource.data.authorId ||
-        onlyEngagementFields() ||
+        authorUpdateOk() ||
+        isEngagementUpdate() ||
         isAdmin()
       );
       allow delete: if isAuth() && (request.auth.uid == resource.data.authorId || isAdmin());
 
       match /comments/{commentId} {
         allow read: if true; // public: reel comments visible to logged-out browsers
-        allow create: if isAuth() && request.resource.data.authorId == request.auth.uid;
+        allow create: if isAuth() && newCommentOk();
         allow delete: if isAuth() && (request.auth.uid == resource.data.authorId || isAdmin());
         allow update: if isAuth() && (onlyCommentLike() || commentTextEditByAuthor());
+      }
+
+      match /ppvUnlocks/{uid} {
+        allow read: if isAuth() && (request.auth.uid == uid || isAdmin());
+        allow write: if false;
+      }
+      match /purchases/{uid} {
+        allow read: if isAuth() && (request.auth.uid == uid || isAdmin());
+        allow write: if false;
       }
     }
 
     // ── Users ──
     match /users/{userId} {
-      // FIX: require auth to read — prevents unauthenticated access to emails
-      allow read: if isAuth();
-      allow create: if isAuth() && request.auth.uid == userId;
-      // Owner may update their own profile, but NOT the server-authoritative fields
-      // (ban state + the follower/view counters that gate creator-fund payouts).
-      // Those are written only by the Admin SDK (follow/record-view/moderation routes).
+      // Any signed-in user may GET a profile doc (many screens enrich authors from it),
+      // but nobody except admins may LIST/scan the collection. The one non-admin query
+      // allowed is "who did I refer" (invite page), constrained to referredBy == caller.
+      // Emails are no longer stored here (see users/{uid}/settings/private).
+      allow get: if isAuth();
+      allow list: if isAdmin() || (isAuth() && resource.data.referredBy == request.auth.uid);
+      allow create: if isAuth() && (
+        isAdmin() ||
+        (request.auth.uid == userId
+         && !request.resource.data.keys().hasAny(userServerFields())
+         && badgeWriteOk()
+         && (!('referredBy' in request.resource.data)
+             || (request.resource.data.referredBy is string && request.resource.data.referredBy != userId)))
+      );
+      // Owner may update their own profile, but NOT the server-authoritative fields.
       allow update: if isAuth() && (
         isAdmin() ||
         (request.auth.uid == userId
-         && !request.resource.data.diff(resource.data).affectedKeys()
-              .hasAny(['banned','banType','banUntil','followersCount','followingCount','totalViews','violations']))
+         && !changedKeys().hasAny(userServerFields())
+         && !changedKeys().hasAny(['referredBy'])
+         && badgeWriteOk())
       );
-      allow delete: if isAuth() && (request.auth.uid == userId || isAdmin());
+      // Account deletion runs server-side (/api/delete-account, Admin SDK).
+      allow delete: if isAdmin();
 
-      // Public profile — readable by all authenticated users
+      // Public profile — readable by everyone (incl. logged-out browsers). Same
+      // server-field policy as the root doc.
       match /public/{doc} {
-        allow read: if true; // public: profile cards visible to logged-out browsers
-        allow create, update: if isAuth() && (request.auth.uid == userId || isAdmin());
-        allow delete: if isAuth() && (request.auth.uid == userId || isAdmin());
+        allow read: if true;
+        allow create, update: if isAuth() && (
+          isAdmin() ||
+          (request.auth.uid == userId
+           && !changedKeys().hasAny(userServerFields())
+           && badgeWriteOk())
+        );
+        allow delete: if isAdmin();
       }
 
-      // FIX: Followers — the FOLLOWER (docId) writes their own entry, not the followed user
+      // Followers / following — written ONLY by /api/follow (Admin SDK), which also
+      // maintains the counters. Direct client writes would desync the counts.
       match /followers/{followerId} {
         allow read: if isAuth();
-        allow write: if isAuth() && request.auth.uid == followerId;
+        allow write: if false;
+      }
+
+      match /following/{docId} {
+        allow read: if isAuth() && request.auth.uid == userId;
+        allow write: if false;
       }
 
       // FIX: BlockedBy — the BLOCKER (docId) writes the blocked-by entry
@@ -133,41 +286,49 @@ service cloud.firestore {
         allow write: if isAuth() && request.auth.uid == userId;
       }
 
-      // Settings — strictly private
+      // Settings — strictly private. settings/premium is the Stripe-verified Premium
+      // entitlement: read-only for the owner, written only by the server.
+      // settings/private holds the account email.
       match /settings/{docId} {
-        allow read, write: if isAuth() && request.auth.uid == userId;
+        allow read: if isAuth() && (request.auth.uid == userId || isAdmin());
+        allow write: if isAuth() && request.auth.uid == userId && docId != 'premium';
       }
 
-      // Subscriptions — buyer writes their own, creator can read theirs
+      // Subscriptions — buyer's own record of creator subs, creator can read theirs.
+      // NOTE: still buyer-writable because no server route writes it yet (display-only;
+      // the authoritative record is users/{creator}/subscribers/{buyer}, server-written).
       match /subscriptions/{creatorId} {
         allow read: if isAuth() && (request.auth.uid == userId || request.auth.uid == creatorId || isAdmin());
         allow write: if isAuth() && request.auth.uid == userId;
       }
 
-      // Earnings — read by creator/admin; validated client writes (tips, subs) + admin
+      // Earnings — server-authoritative: written only by the Stripe webhook / verify
+      // routes / payout cron via the Admin SDK. No client writes.
       match /earnings/{docId} {
         allow read: if isAuth() && (request.auth.uid == userId || isAdmin());
-        // Server-authoritative: earnings are written only by the Stripe webhook / verify
-        // routes / payout cron via the Admin SDK (which bypasses rules). Clients must NOT
-        // be able to forge earnings, so no client create/update/delete.
         allow write: if false;
       }
 
       // PPV media URLs — the real media URL for a paid post is kept here (off the public
-      // post doc) so the paywall can't be bypassed by reading the doc. Readable ONLY by the
-      // author or a user who has actually unlocked that post; written by the author.
+      // post doc). Readable ONLY by the author, or by a buyer who unlocked THIS author's
+      // post/reel with that id (the post must belong to userId, so an unlock of some
+      // cheap post can't be replayed against another creator's ppvMedia/{sameId}).
       match /ppvMedia/{postId} {
-        allow read: if isAuth() && (
-          request.auth.uid == userId ||
-          exists(/databases/$(database)/documents/posts/$(postId)/ppvUnlocks/$(request.auth.uid)) ||
-          exists(/databases/$(database)/documents/reels/$(postId)/ppvUnlocks/$(request.auth.uid))
-        );
+        function unlockedPost() {
+          return (exists(/databases/$(database)/documents/posts/$(postId)/ppvUnlocks/$(request.auth.uid))
+                  || exists(/databases/$(database)/documents/posts/$(postId)/purchases/$(request.auth.uid)))
+              && get(/databases/$(database)/documents/posts/$(postId)).data.authorId == userId;
+        }
+        function unlockedReel() {
+          return (exists(/databases/$(database)/documents/reels/$(postId)/ppvUnlocks/$(request.auth.uid))
+                  || exists(/databases/$(database)/documents/reels/$(postId)/purchases/$(request.auth.uid)))
+              && get(/databases/$(database)/documents/reels/$(postId)).data.authorId == userId;
+        }
+        allow read: if isAuth() && (request.auth.uid == userId || isAdmin() || unlockedPost() || unlockedReel());
         allow write: if isAuth() && request.auth.uid == userId;
       }
 
-      // Monthly view tracking — server-authoritative (written by the record-view
-      // route via the Admin SDK). Users must NOT write their own view counts: they
-      // feed the creator-fund payout math. Read-only for the owner/admin.
+      // Monthly view tracking — server-authoritative (record-view route, Admin SDK).
       match /monthlyViews/{month} {
         allow read: if isAuth() && (request.auth.uid == userId || isAdmin());
         allow write: if isAdmin();
@@ -179,10 +340,6 @@ service cloud.firestore {
       }
 
       match /bookmarks/{docId} {
-        allow read, write: if isAuth() && request.auth.uid == userId;
-      }
-
-      match /following/{docId} {
         allow read, write: if isAuth() && request.auth.uid == userId;
       }
 
@@ -212,13 +369,13 @@ service cloud.firestore {
         allow write: if isAuth() && request.auth.uid == userId;
       }
 
-      // Progress photos — private to the owner (FIX: was denied by the read-only catch-all)
+      // Progress photos — private to the owner
       match /progressPhotos/{docId} {
         allow read: if isAuth() && (request.auth.uid == userId || isAdmin());
         allow write: if isAuth() && request.auth.uid == userId;
       }
 
-      // Mood logs — private to the owner (FIX: was denied by the read-only catch-all)
+      // Mood logs — private to the owner
       match /moodLogs/{docId} {
         allow read: if isAuth() && (request.auth.uid == userId || isAdmin());
         allow write: if isAuth() && request.auth.uid == userId;
@@ -231,13 +388,13 @@ service cloud.firestore {
       }
     }
 
-    // ── Ghost Workouts (FIX: was missing, defaulted to deny) ──
+    // ── Ghost Workouts ──
     match /ghostWorkouts/{workoutId} {
       allow read: if true; // public: browseable by logged-out visitors
       allow create: if isAuth() && request.resource.data.hostId == request.auth.uid;
       allow update: if isAuth() && (
         request.auth.uid == resource.data.hostId ||
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['sessionCount']) ||
+        counterStep('sessionCount', false) ||
         isAdmin()
       );
       allow delete: if isAuth() && (request.auth.uid == resource.data.hostId || isAdmin());
@@ -248,9 +405,12 @@ service cloud.firestore {
         allow update, delete: if false;
       }
 
-      // PPV unlock records — written server-side (Admin SDK); the buyer/host may read
-      // their own so a returning buyer isn't shown the paywall again. (FIX: was denied)
+      // PPV unlock records — written server-side (Admin SDK); the buyer may read their own.
       match /purchases/{buyerId} {
+        allow read: if isAuth() && (request.auth.uid == buyerId || isAdmin());
+        allow write: if false;
+      }
+      match /ppvUnlocks/{buyerId} {
         allow read: if isAuth() && (request.auth.uid == buyerId || isAdmin());
         allow write: if false;
       }
@@ -259,35 +419,88 @@ service cloud.firestore {
     // ── Ads ──
     match /ads/{adId} {
       allow read: if true; // public: feed ads visible to logged-out browsers
-      allow create: if isAuth() && request.resource.data.advertiserId == request.auth.uid;
+      // Ads are created server-side after Stripe payment is verified (/api/ad-verify).
+      allow create: if false;
       allow update: if isAuth() && (
-        request.auth.uid == resource.data.advertiserId ||
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['impressions', 'clicks']) ||
-        isAdmin()
+        isAdmin() ||
+        // Anyone signed in may record one impression / one click at a time.
+        counterStep('impressions', false) ||
+        counterStep('clicks', false) ||
+        // The advertiser may only pause/resume an already-live ad.
+        (request.auth.uid == resource.data.advertiserId
+         && onlyChanges(['status'])
+         && resource.data.status in ['active', 'paused']
+         && request.resource.data.status in ['active', 'paused'])
       );
       allow delete: if isAuth() && (request.auth.uid == resource.data.advertiserId || isAdmin());
     }
 
-    // ── Chats ──
+    // ── Chats ── (chat id = [uidA, uidB].sort().join("_"))
     match /chats/{chatId} {
+      function validNewParticipants() {
+        let p = request.resource.data.participants;
+        return p is list
+            && p.size() == 2
+            && p[0] is string && p[1] is string
+            && p[0] < p[1]
+            && chatId == p[0] + '_' + p[1]
+            && request.auth.uid in p;
+      }
+      // Each participant may only touch their own lastRead entry.
+      function lastReadOk() {
+        return !changedKeys().hasAny(['lastRead'])
+            || (request.resource.data.lastRead is map
+                && (resource == null
+                    ? request.resource.data.lastRead.keys().hasOnly([request.auth.uid])
+                    : request.resource.data.lastRead.diff(resource.data.get('lastRead', {})).affectedKeys().hasOnly([request.auth.uid])));
+      }
+      function lastSenderOk() {
+        return !changedKeys().hasAny(['lastSender']) || request.resource.data.lastSender == request.auth.uid;
+      }
+      function chatKeysOk() {
+        return request.resource.data.keys().hasOnly(['participants', 'lastMessage', 'lastAt', 'lastSender', 'lastRead'])
+            && optString('lastMessage', 1000);
+      }
+
       allow read: if isAuth() && request.auth.uid in resource.data.participants;
-      allow create: if isAuth() && request.auth.uid in request.resource.data.participants;
-      allow update: if isAuth() && request.auth.uid in resource.data.participants;
+      allow create: if isAuth() && validNewParticipants() && chatKeysOk() && lastReadOk() && lastSenderOk();
+      allow update: if isAuth()
+        && request.auth.uid in resource.data.participants
+        && request.resource.data.participants == resource.data.participants
+        && chatKeysOk() && lastReadOk() && lastSenderOk();
       allow delete: if false;
 
       match /messages/{messageId} {
-        allow read: if isAuth()
-          && request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participants;
+        function isParticipant() {
+          return request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participants;
+        }
+        function storageUrl(field) {
+          return request.resource.data[field] is string
+              && request.resource.data[field].size() <= 2048
+              && request.resource.data[field].matches('https://firebasestorage[.]googleapis[.]com/.*');
+        }
+        function validMessage() {
+          let d = request.resource.data;
+          return (d.get('type', 'text') == 'text'
+                  && d.keys().hasOnly(['senderId', 'type', 'text', 'createdAt'])
+                  && validText('text', 1000))
+              || (d.get('type', '') == 'image'
+                  && d.keys().hasOnly(['senderId', 'type', 'imageUrl', 'createdAt'])
+                  && storageUrl('imageUrl'))
+              || (d.get('type', '') == 'audio'
+                  && d.keys().hasOnly(['senderId', 'type', 'audioUrl', 'createdAt'])
+                  && storageUrl('audioUrl'));
+        }
+        allow read: if isAuth() && isParticipant();
         allow create: if isAuth()
-          && request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participants
+          && isParticipant()
           && request.resource.data.senderId == request.auth.uid
-          && validText('text', 1000)
-          && request.resource.data.keys().size() <= 5;
+          && validMessage();
         allow update, delete: if false;
       }
     }
 
-    // ── Scheduled Classes (FIX: update now admin-only) ──
+    // ── Scheduled Classes ──
     match /scheduledClasses/{classId} {
       allow read: if isAuth();
       allow create, update, delete: if isAdmin();
@@ -301,70 +514,107 @@ service cloud.firestore {
     // ── Challenges ──
     match /challenges/{challengeId} {
       allow read: if isAuth();
-      allow create: if isAuth() && request.resource.data.authorId == request.auth.uid;
-      // Any joiner may bump nodeCount when they add a node (FIX: was author-only, so
-      // joining someone else's chain threw).
+      // The client writes `creatorId` (older docs may use `authorId`).
+      allow create: if isAuth()
+        && (request.resource.data.get('creatorId', null) == request.auth.uid
+            || request.resource.data.get('authorId', null) == request.auth.uid)
+        && request.resource.data.get('nodeCount', 1) <= 1;
+      // Any joiner may bump nodeCount by one when they add a node.
       allow update: if isAuth() && (
-        request.auth.uid == resource.data.authorId ||
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['nodeCount']) ||
+        request.auth.uid == resource.data.get('creatorId', null) ||
+        request.auth.uid == resource.data.get('authorId', null) ||
+        counterStep('nodeCount', false) ||
         isAdmin()
       );
       allow delete: if isAdmin();
 
       match /nodes/{nodeId} {
         allow read: if isAuth();
-        allow create: if isAuth();
+        allow create: if isAuth()
+          && request.resource.data.userId == request.auth.uid
+          && request.resource.data.keys().size() <= 15;
         allow update, delete: if false;
       }
     }
 
     // ── Live Streams ──
     match /streams/{streamId} {
+      function isStreamHost() {
+        return request.auth.uid == get(/databases/$(database)/documents/streams/$(streamId)).data.hostId;
+      }
+
       allow read: if isAuth();
       allow create: if isAuth() && request.resource.data.hostId == request.auth.uid;
       allow update: if isAuth() && (
         request.auth.uid == resource.data.hostId ||
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['viewerCount']) ||
+        counterStep('viewerCount', true) ||
         isAdmin()
       );
       allow delete: if isAuth() && (request.auth.uid == resource.data.hostId || isAdmin());
 
+      // Gift events shown in the stream UI. Payment + earnings are verified and recorded
+      // server-side (gift-verify / Stripe webhook); this doc is display-only, but still
+      // constrained to the caller and a real catalogue price.
       match /gifts/{docId} {
         allow read: if isAuth();
-        allow create: if isAuth() && request.resource.data.senderId == request.auth.uid;
+        allow create: if isAuth()
+          && request.resource.data.senderId == request.auth.uid
+          && request.resource.data.keys().hasOnly(['senderId', 'senderName', 'senderPhoto', 'badgeId',
+               'giftType', 'giftEmoji', 'priceUsd', 'creatorShareUsd', 'sessionId', 'timestamp'])
+          && request.resource.data.priceUsd in [99, 199, 299, 399, 499, 999, 1499, 1999, 3499, 4999, 9999]
+          && request.resource.data.sessionId is string
+          && optString('senderName', 100)
+          && optString('giftType', 40)
+          && optString('giftEmoji', 16);
         allow update, delete: if isAdmin();
       }
 
+      // Crowd "pulse" tap counter — one tap (+1) per write.
       match /pulse/{docId} {
         allow read: if isAuth();
-        allow write: if isAuth();
+        allow create: if isAuth()
+          && request.resource.data.keys().hasOnly(['totalTaps'])
+          && request.resource.data.totalTaps == 1;
+        allow update: if isAuth() && counterStep('totalTaps', false);
+        allow delete: if false;
       }
 
+      // Rep race state — controlled by the stream host.
       match /race/{docId} {
         allow read: if isAuth();
-        allow write: if isAuth();
+        allow create, update: if isAuth()
+          && (isStreamHost() || isAdmin())
+          && request.resource.data.keys().hasOnly(['active', 'exerciseName', 'repTarget', 'startedAt'])
+          && optString('exerciseName', 100);
+        allow delete: if isAuth() && (isStreamHost() || isAdmin());
       }
 
       match /raceScores/{docId} {
         allow read: if isAuth();
-        allow write: if isAuth() && request.auth.uid == docId;
+        allow write: if isAuth() && request.auth.uid == docId
+          && request.resource.data.keys().hasOnly(['userName', 'userPhoto', 'reps'])
+          && request.resource.data.reps is int
+          && request.resource.data.reps >= 0 && request.resource.data.reps <= 100000
+          && optString('userName', 100)
+          && optString('userPhoto', 2048);
       }
     }
 
-    // ── Podcasts (FIX: was missing, defaulted to deny — uploads/plays/reads all failed) ──
+    // ── Podcasts ──
     match /podcasts/{episodeId} {
       allow read: if isAuth();
       allow create: if isAuth() && request.resource.data.hostId == request.auth.uid;
       allow update: if isAuth() && (
         request.auth.uid == resource.data.hostId ||
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['plays', 'likes', 'likedBy']) ||
+        counterStep('plays', false) ||
+        isLikeToggle() ||
         isAdmin()
       );
       allow delete: if isAuth() && (request.auth.uid == resource.data.hostId || isAdmin());
 
       match /comments/{commentId} {
         allow read: if isAuth();
-        allow create: if isAuth() && request.resource.data.authorId == request.auth.uid;
+        allow create: if isAuth() && request.resource.data.authorId == request.auth.uid && validText('text', 2000);
         allow delete: if isAuth() && (request.auth.uid == resource.data.authorId || isAdmin());
         allow update: if false;
       }
@@ -373,44 +623,48 @@ service cloud.firestore {
     // ── Live Podcasts (doc id = host uid) ──
     match /livePodcasts/{hostId} {
       allow read: if isAuth();
-      // Host owns the show; any listener may bump listenerCount join/leave. (FIX: was
-      // host-only, so the live listener count never moved.)
       allow create: if isAuth() && request.auth.uid == hostId;
       allow update: if isAuth() && (
         request.auth.uid == hostId ||
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['listenerCount']) ||
+        counterStep('listenerCount', true) ||
         isAdmin()
       );
       allow delete: if isAuth() && (request.auth.uid == hostId || isAdmin());
 
-      // Live chat (FIX: subcollection had no rule → chat never loaded or sent)
       match /chat/{msgId} {
         allow read: if isAuth();
-        allow create: if isAuth() && request.resource.data.senderId == request.auth.uid;
+        allow create: if isAuth() && request.resource.data.senderId == request.auth.uid
+          && (!('text' in request.resource.data) || validText('text', 1000));
         allow update: if false;
         allow delete: if isAuth() && (request.auth.uid == hostId || isAdmin());
       }
     }
 
-    // ── Time Capsules (FIX: was missing, defaulted to deny) ──
+    // ── Time Capsules ──
+    // Locked capsules are private to their author; once unlocked they're shown in the
+    // community feed. Only the author can flip `unlocked`.
     match /capsules/{capsuleId} {
-      allow read: if isAuth();
-      allow create: if isAuth() && request.resource.data.authorId == request.auth.uid;
-      allow update: if isAuth() && (
-        request.auth.uid == resource.data.authorId ||
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['unlocked', 'unlockedAt']) ||
+      allow read: if isAuth() && (
+        resource.data.authorId == request.auth.uid ||
+        resource.data.unlocked == true ||
         isAdmin()
       );
+      allow create: if isAuth()
+        && request.resource.data.authorId == request.auth.uid
+        && request.resource.data.get('unlocked', false) == false
+        && validText('message', 2000);
+      allow update: if isAuth() && (request.auth.uid == resource.data.authorId || isAdmin())
+        && request.resource.data.authorId == resource.data.authorId;
       allow delete: if isAuth() && (request.auth.uid == resource.data.authorId || isAdmin());
     }
 
-    // ── Wills (FIX: was missing, defaulted to deny) ──
+    // ── Wills ──
     match /wills/{willId} {
       allow read: if isAuth();
       allow create: if isAuth() && request.resource.data.authorId == request.auth.uid;
       allow update: if isAuth() && (
         request.auth.uid == resource.data.authorId ||
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['recipientCount']) ||
+        counterStep('recipientCount', false) ||
         isAdmin()
       );
       allow delete: if isAuth() && (request.auth.uid == resource.data.authorId || isAdmin());
@@ -419,31 +673,52 @@ service cloud.firestore {
     // ── Reports ──
     match /reports/{reportId} {
       allow create: if isAuth()
-                    && request.resource.data.reporterId == request.auth.uid;
+                    && request.resource.data.reporterId == request.auth.uid
+                    && request.resource.data.keys().size() <= 20;
       allow read, update, delete: if isAdmin();
     }
 
     // ── Notifications ──
+    // Clients create in-app notifications for like/comment/follow/repost/message.
+    // The sender must be the caller and the payload is a fixed, size-limited shape.
     match /notifications/{notifId} {
       allow read: if isAuth()
                   && (request.auth.uid == resource.data.toUid
                       || request.auth.uid == resource.data.recipientId);
       allow create: if isAuth()
-                    && (request.resource.data.recipientId is string
-                        || request.resource.data.toUid is string);
+                    && request.resource.data.senderId == request.auth.uid
+                    && request.resource.data.recipientId is string
+                    && request.resource.data.recipientId.size() <= 128
+                    && request.resource.data.keys().hasOnly([
+                         'recipientId', 'senderId', 'senderName', 'senderPhoto', 'type',
+                         'postId', 'isReel', 'message', 'read', 'createdAt'])
+                    && request.resource.data.type in ['like', 'comment', 'follow', 'repost', 'message']
+                    && request.resource.data.get('read', false) == false
+                    && optString('message', 500)
+                    && optString('senderName', 100)
+                    && optString('senderPhoto', 2048)
+                    && optString('postId', 128);
       allow delete: if isAuth()
                     && (request.auth.uid == resource.data.toUid
                         || request.auth.uid == resource.data.recipientId
                         || isAdmin());
       allow update: if isAuth()
                     && (request.auth.uid == resource.data.toUid
-                        || request.auth.uid == resource.data.recipientId);
+                        || request.auth.uid == resource.data.recipientId)
+                    && onlyChanges(['read']);
     }
 
     // ── Trainer Profiles ──
     match /trainerProfiles/{uid} {
       allow read: if isAuth();
-      allow write: if isAuth() && request.auth.uid == uid;
+      // The payout account and session count are never client-set (checkout pays out
+      // to stripeAccountId, so a forged value would redirect money).
+      allow create: if isAuth() && request.auth.uid == uid
+        && !request.resource.data.keys().hasAny(['stripeAccountId'])
+        && request.resource.data.get('sessionCount', 0) == 0;
+      allow update: if isAuth() && request.auth.uid == uid
+        && !changedKeys().hasAny(['stripeAccountId', 'sessionCount']);
+      allow delete: if isAuth() && request.auth.uid == uid;
     }
 
     // ── Training Sessions ──
@@ -452,18 +727,25 @@ service cloud.firestore {
         return request.auth.uid == resource.data.trainerId
             || request.auth.uid == resource.data.traineeId;
       }
-      function isParticipantOnCreate() {
-        return request.auth.uid == request.resource.data.trainerId
-            || request.auth.uid == request.resource.data.traineeId;
-      }
       allow read: if isAuth() && (isParticipant() || isAdmin());
-      allow create: if isAuth() && isParticipantOnCreate();
-      allow update: if isAuth() && (isParticipant() || isAdmin());
+      // Clients only create free/manual sessions as the trainer; paid sessions are
+      // created server-side by /api/training-session-verify.
+      allow create: if isAuth()
+        && request.auth.uid == request.resource.data.trainerId
+        && !request.resource.data.keys().hasAny(['stripeSessionId'])
+        && request.resource.data.get('price', 0) == 0;
+      allow update: if isAuth() && (
+        isAdmin() ||
+        (request.auth.uid == resource.data.trainerId
+         && !changedKeys().hasAny(['trainerId', 'traineeId', 'price', 'stripeSessionId'])) ||
+        (request.auth.uid == resource.data.traineeId
+         && onlyChanges(['doneSets', 'status'])
+         && (!changedKeys().hasAny(['status']) || request.resource.data.status == 'completed'))
+      );
       allow delete: if isAuth() && (request.auth.uid == resource.data.trainerId || isAdmin());
     }
 
     // ── Admin collection group reads ──
-    // Allows admin to query workoutLogs and runningRoutes across ALL users in one collectionGroup call
     match /{path=**}/workoutLogs/{docId} {
       allow read: if isAdmin();
     }
@@ -476,11 +758,13 @@ service cloud.firestore {
     match /runLiveSessions/{sessionId} {
       allow read: if true;
       allow create: if isAuth() && request.resource.data.uid == request.auth.uid;
-      allow update: if isAuth() && request.auth.uid == resource.data.uid;
+      allow update: if isAuth() && request.auth.uid == resource.data.uid
+        && request.resource.data.uid == resource.data.uid;
       allow delete: if isAuth() && request.auth.uid == resource.data.uid;
     }
 
-    // ── Watch pairing — Watch polls without auth; only server writes via Admin SDK ──
+    // ── Watch pairing — Watch polls via /api/watch-poll; only server writes ──
+    // (watchPairingSecrets / watchTokens have no rules → no client access.)
     match /watchPairings/{code} {
       allow read: if true;
       allow write: if false;
@@ -492,16 +776,22 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
-    // ── Bot moderation logs ──
+    // ── Bot moderation logs — written only by the moderation cron (Admin SDK) ──
     match /botLogs/{docId} {
       allow read: if isAdmin();
-      allow create: if true;
+      allow create: if false;
       allow update, delete: if isAdmin();
     }
 
-    // ── Client-side error logs ──
+    // ── Client-side error logs (lib/logError.ts) ──
     match /errorLogs/{docId} {
-      allow create: if isAuth();
+      allow create: if isAuth()
+        && request.resource.data.keys().size() <= 20
+        && validText('source', 200)
+        && optString('message', 10000)
+        && optString('page', 500)
+        && (request.resource.data.get('userId', null) == null
+            || request.resource.data.userId == request.auth.uid);
       allow read: if isAdmin();
       allow update, delete: if false;
     }
@@ -509,16 +799,23 @@ service cloud.firestore {
     // ── Analytics ──
     match /analytics/{docId} {
       allow read: if isAdmin();
-      // Aggregate counters (pageViews, activeUsers) + session docs (uid, date).
-      // 'visits' is written server-side (/api/track-view, Admin SDK) onto the SAME
-      // daily-<date>/totals docs; with merge:true the client pageViews/activeUsers write
-      // yields a doc whose keys include 'visits', so it MUST be in this allow-list or the
-      // client write is denied + silently swallowed (this froze pageViews when website-visit
-      // tracking launched — admin Analytics read 0 while all-time stayed stale).
-      allow create, update: if isAuth()
-        && request.resource.data.keys().hasOnly([
-             'pageViews', 'activeUsers', 'uid', 'date', 'visits'
-           ]);
+      // session-<uid>-<date>: one marker per user per day, create-only.
+      // daily-<date> / totals: client may only add +1 to pageViews or activeUsers.
+      // ('visits' is written server-side by /api/track-view via the Admin SDK.)
+      allow create: if isAuth() && (
+        (docId.matches('session-.*')
+          && request.resource.data.keys().hasOnly(['uid', 'date'])
+          && request.resource.data.uid == request.auth.uid
+          && docId.matches('session-' + request.auth.uid + '-.*'))
+        ||
+        (!docId.matches('session-.*')
+          && request.resource.data.keys().size() == 1
+          && ((request.resource.data.keys().hasOnly(['pageViews']) && request.resource.data.pageViews == 1)
+              || (request.resource.data.keys().hasOnly(['activeUsers']) && request.resource.data.activeUsers == 1)))
+      );
+      allow update: if isAuth()
+        && !docId.matches('session-.*')
+        && (counterStep('pageViews', false) || counterStep('activeUsers', false));
       allow delete: if isAdmin();
     }
   }
