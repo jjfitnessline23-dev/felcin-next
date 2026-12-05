@@ -1,7 +1,8 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import { collection, onSnapshot, doc, getDoc } from "@/lib/db";
+import { useState, useEffect, useRef } from "react";
+import { collection, query, limit, startAfter, getDocs, doc, getDoc, type QueryDocumentSnapshot } from "@/lib/db";
+import { getCountFromServer } from "@/lib/dbExtras";
 import { db } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth";
 import Link from "next/link";
@@ -10,57 +11,87 @@ import { ListSkeleton } from "@/components/SkeletonCard";
 
 interface FollowUser { uid: string; displayName?: string; photoURL?: string; bio?: string; }
 
+const PAGE = 50;
+
 export default function FollowingPage() {
   const { user } = useAuth();
-  const [uids, setUids] = useState<string[]>([]);
   const [list, setList] = useState<FollowUser[]>([]);
-  const [visibleCount, setVisibleCount] = useState(30);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
   const [tab, setTab] = useState<"following" | "followers">("following");
   const [followingCount, setFollowingCount] = useState(0);
   const [followersCount, setFollowersCount] = useState(0);
+  const lastDocRef = useRef<QueryDocumentSnapshot | null>(null);
+  const reqRef = useRef(0); // bumps on tab/user change so stale pages are dropped
+  const profileCache = useRef(new Map<string, FollowUser>());
 
+  // Counts via server-side aggregation instead of downloading both full collections.
   useEffect(() => {
     if (!user) return;
-    const unsub1 = onSnapshot(collection(db, "users", user.uid, "following"), (s) => setFollowingCount(s.size));
-    const unsub2 = onSnapshot(collection(db, "users", user.uid, "followers"), (s) => setFollowersCount(s.size));
-    return () => { unsub1(); unsub2(); };
+    let cancelled = false;
+    Promise.all([
+      getCountFromServer(collection(db, "users", user.uid, "following")),
+      getCountFromServer(collection(db, "users", user.uid, "followers")),
+    ]).then(([a, b]) => {
+      if (cancelled) return;
+      setFollowingCount(a.data().count);
+      setFollowersCount(b.data().count);
+    }).catch(() => {});
+    return () => { cancelled = true; };
   }, [user]);
 
-  // Live listener just collects the IDs (cheap) — profiles are fetched separately,
-  // paginated, so we never fire hundreds of profile reads at once.
-  useEffect(() => {
-    if (!user) return;
-    setLoading(true);
-    setVisibleCount(30);
-    const colPath = tab === "following"
-      ? collection(db, "users", user.uid, "following")
-      : collection(db, "users", user.uid, "followers");
-    return onSnapshot(colPath, (snap) => {
-      setUids(snap.docs.map((d) => tab === "following" ? d.data().followingId || d.id : d.data().followerId || d.id));
-    }, () => setLoading(false));
-  }, [user, tab]);
+  const fetchProfile = async (uid: string): Promise<FollowUser> => {
+    const hit = profileCache.current.get(uid);
+    if (hit) return hit;
+    let u: FollowUser = { uid };
+    try {
+      const pub = await getDoc(doc(db, "users", uid, "public", "profile"));
+      if (pub.exists()) { const d = pub.data(); u = { uid, displayName: d.displayName || d.username || "User", photoURL: d.photoURL || "", bio: d.bio || "" }; }
+      else {
+        const root = await getDoc(doc(db, "users", uid));
+        if (root.exists()) { const d = root.data(); u = { uid, displayName: d.displayName || d.username || "User", photoURL: d.photoURL || "", bio: d.bio || "" }; }
+      }
+      profileCache.current.set(uid, u);
+    } catch {}
+    return u;
+  };
 
-  // Fetch profiles only for the currently-visible slice.
+  // Paginated list: PAGE ids at a time, profiles fetched only for the new page.
+  const loadPage = async (reset: boolean) => {
+    if (!user) return;
+    if (!reset && (loadingMore || !lastDocRef.current)) return;
+    const req = reset ? ++reqRef.current : reqRef.current;
+    if (reset) { lastDocRef.current = null; setLoading(true); } else setLoadingMore(true);
+    try {
+      const col = collection(db, "users", user.uid, tab);
+      const snap = await getDocs(lastDocRef.current
+        ? query(col, startAfter(lastDocRef.current), limit(PAGE))
+        : query(col, limit(PAGE)));
+      const ids = snap.docs.map((d) => tab === "following" ? d.data().followingId || d.id : d.data().followerId || d.id);
+      const users = await Promise.all(ids.map(fetchProfile));
+      if (req !== reqRef.current) return;
+      lastDocRef.current = snap.docs[snap.docs.length - 1] ?? lastDocRef.current;
+      setHasMore(snap.docs.length === PAGE);
+      setList((prev) => {
+        if (reset) return users;
+        const seen = new Set(prev.map((u) => u.uid));
+        return [...prev, ...users.filter((u) => !seen.has(u.uid))];
+      });
+    } catch {
+      // keep what we have; Load more stays available to retry
+    } finally {
+      if (req === reqRef.current) { setLoading(false); setLoadingMore(false); }
+    }
+  };
+
   useEffect(() => {
     if (!user) return;
-    const slice = uids.slice(0, visibleCount);
-    if (slice.length === 0) { setList([]); setLoading(false); return; }
-    let cancelled = false;
-    (async () => {
-      const users = await Promise.all(slice.map(async (uid) => {
-        try {
-          const pub = await getDoc(doc(db, "users", uid, "public", "profile"));
-          if (pub.exists()) { const d = pub.data(); return { uid, displayName: d.displayName || d.username || "User", photoURL: d.photoURL || "", bio: d.bio || "" }; }
-          const root = await getDoc(doc(db, "users", uid));
-          if (root.exists()) { const d = root.data(); return { uid, displayName: d.displayName || d.username || "User", photoURL: d.photoURL || "", bio: d.bio || "" }; }
-        } catch {}
-        return { uid };
-      }));
-      if (!cancelled) { setList(users); setLoading(false); }
-    })();
-    return () => { cancelled = true; };
-  }, [uids, visibleCount, user]);
+    setList([]);
+    setHasMore(false);
+    loadPage(true);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.uid, tab]);
 
   return (
     <div className="max-w-xl mx-auto pb-10 overflow-x-hidden">
@@ -160,11 +191,11 @@ export default function FollowingPage() {
                 </Link>
               );
             })}
-            {uids.length > list.length && (
-              <button onClick={() => setVisibleCount((v) => v + 30)}
+            {hasMore && (
+              <button type="button" onClick={() => loadPage(false)} disabled={loadingMore}
                 className="mt-1 mx-auto px-6 py-2.5 rounded-full text-sm font-bold border-none cursor-pointer"
                 style={{ background: "rgba(6,182,212,0.1)", color: "#06b6d4", border: "1px solid rgba(6,182,212,0.2)" }}>
-                Load more
+                {loadingMore ? "Loading…" : "Load more"}
               </button>
             )}
           </div>
