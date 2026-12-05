@@ -314,14 +314,19 @@ export default function HomeClient({ initialPosts = [] }: { initialPosts?: Post[
   const loadMore = useCallback(async () => {
     if (!lastDoc || loadingMore || !hasMore) return;
     setLoadingMore(true);
-    const snap = await getDocs(query(collection(db, "posts"), orderBy("createdAt", "desc"), startAfter(lastDoc), limit(PAGE_SIZE)));
-    const raw: Post[] = snap.docs.map((d) => sanitizePost(d.data() as Record<string, unknown>, d.id) as unknown as Post)
-      .filter((p) => p.status !== "scheduled" && !p.isStory && (p.maxViews == null || (p.viewCount ?? 0) < p.maxViews));
-    const enriched = await enrichWithAuthor(raw);
-    setPosts((prev) => { const ids = new Set(prev.map((p) => p.id)); return [...prev, ...enriched.filter((p) => !ids.has(p.id))]; });
-    setLastDoc(snap.docs[snap.docs.length - 1] ?? null);
-    setHasMore(snap.docs.length === PAGE_SIZE);
-    setLoadingMore(false);
+    try {
+      const snap = await getDocs(query(collection(db, "posts"), orderBy("createdAt", "desc"), startAfter(lastDoc), limit(PAGE_SIZE)));
+      const raw: Post[] = snap.docs.map((d) => sanitizePost(d.data() as Record<string, unknown>, d.id) as unknown as Post)
+        .filter((p) => p.status !== "scheduled" && !p.isStory && (p.maxViews == null || (p.viewCount ?? 0) < p.maxViews));
+      const enriched = await enrichWithAuthor(raw);
+      setPosts((prev) => { const ids = new Set(prev.map((p) => p.id)); return [...prev, ...enriched.filter((p) => !ids.has(p.id))]; });
+      setLastDoc(snap.docs[snap.docs.length - 1] ?? null);
+      setHasMore(snap.docs.length === PAGE_SIZE);
+    } catch {
+      // Keep hasMore so the sentinel can retry on the next scroll.
+    } finally {
+      setLoadingMore(false);
+    }
   }, [lastDoc, loadingMore, hasMore]);
 
   useEffect(() => {
@@ -341,7 +346,7 @@ export default function HomeClient({ initialPosts = [] }: { initialPosts?: Post[
         const ids = followSnap.docs.map((d) => d.id);
         setFollowingIds(ids);
         if (ids.length === 0) { setFollowingLoading(false); return; }
-        const results = await Promise.all(chunkArray(ids, 30).map((c) => getDocs(query(collection(db, "posts"), where("authorId", "in", c), limit(100)))));
+        const results = await Promise.all(chunkArray(ids, 30).map((c) => getDocs(query(collection(db, "posts"), where("authorId", "in", c), orderBy("createdAt", "desc"), limit(100)))));
         const raw: Post[] = results.flatMap((s) => s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Post, "id">) })))
           .filter((p) => p.status !== "scheduled" && !p.isStory && (p.maxViews == null || (p.viewCount ?? 0) < p.maxViews))
           .sort((a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0));
