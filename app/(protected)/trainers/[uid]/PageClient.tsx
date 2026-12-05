@@ -49,7 +49,7 @@ export default function TrainerProfileClient() {
       const res = await fetch(apiUrl("/api/training-session-checkout"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ trainerId: uid, sessionDate, token, returnUrl: `${window.location.origin}/training-sessions` }),
+        body: JSON.stringify({ trainerId: uid, sessionDate, token, returnUrl: "/training-sessions" }),
       });
       const data = await res.json();
       if (data.url) { window.location.href = data.url; }

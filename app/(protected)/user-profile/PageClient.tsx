@@ -12,7 +12,7 @@ import { sendNotification } from "@/lib/notify";
 import { followRequest } from "@/lib/follow";
 import Link from "next/link";
 import InAppPaymentModal from "@/components/InAppPaymentModal";
-import { getAuthToken, apiUrl } from "@/lib/authToken";
+import { getAuthToken, apiUrl, authHeaders } from "@/lib/authToken";
 
 interface UserProfile {
   displayName?: string;
@@ -112,9 +112,11 @@ export default function UserProfilePage() {
   // Handle tip session return
   useEffect(() => {
     const tipSessionId = searchParams.get("tip_session_id");
-    if (!tipSessionId) return;
-    fetch(apiUrl(`/api/tip-verify?session_id=${tipSessionId}`)).catch(() => {});
-  }, [searchParams]);
+    // Wait for auth to restore after the Stripe redirect-back, else verify 401s.
+    if (!tipSessionId || !user) return;
+    authHeaders().then((headers) => fetch(apiUrl(`/api/tip-verify?session_id=${encodeURIComponent(tipSessionId)}`), { headers })).catch(() => {});
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams, user?.uid]);
 
   useEffect(() => {
     if (!uid) return;

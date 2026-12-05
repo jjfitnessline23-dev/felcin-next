@@ -76,7 +76,8 @@ export default function TrainingSessionsPage() {
         if (!token) { setVerifying(false); return; }
         const res = await fetch(apiUrl("/api/training-session-verify"), {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          // The route authenticates via the Authorization header (body token was ignored → 401).
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
           body: JSON.stringify({ stripeSessionId, token }),
         });
         const data = await res.json();

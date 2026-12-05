@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { useParams, useSearchParams, useRouter } from "next/navigation";
 import {
-  collection, doc, getDoc, addDoc, updateDoc, onSnapshot, setDoc,
+  collection, doc, getDoc, updateDoc, onSnapshot, setDoc,
   query, orderBy, limit, serverTimestamp, increment,
 } from "@/lib/db";
 import { db } from "@/lib/firebase";
@@ -11,7 +11,7 @@ import { useAuth } from "@/lib/auth";
 import Link from "next/link";
 import AgoraVideo from "@/components/AgoraVideo";
 import GhostGiftReveal, { type GhostVariant } from "@/components/GhostGiftReveal";
-import { getAuthToken, apiUrl } from "@/lib/authToken";
+import { getAuthToken, apiUrl, authHeaders } from "@/lib/authToken";
 
 const GIFTS = [
   // Tier 1 — $0.99
@@ -236,18 +236,12 @@ export default function StreamViewerPage() {
     if (!sessionId || !user || processedGiftSessionRef.current === sessionId) return;
     processedGiftSessionRef.current = sessionId;
     router.replace(`/live/${streamId}`);
-    fetch(apiUrl(`/api/gift-verify?session_id=${encodeURIComponent(sessionId)}`))
+    authHeaders().then((headers) => fetch(apiUrl(`/api/gift-verify?session_id=${encodeURIComponent(sessionId)}`), { headers }))
       .then((r) => r.json())
       .then(async (data) => {
         if (!data.ok) return;
-        await addDoc(collection(db, "streams", streamId, "gifts"), {
-          senderId: user.uid, senderName: user.displayName || "User",
-          senderPhoto: user.photoURL ?? null, badgeId: userBadge ?? null,
-          giftType: data.giftType, giftEmoji: data.giftEmoji,
-          priceUsd: data.priceUsd, creatorShareUsd: data.creatorShareUsd,
-          sessionId: data.sessionId, timestamp: serverTimestamp(),
-        });
-        // Gift earnings are written server-side by the Stripe webhook now (reliable + unforgeable).
+        // The stream gift entry (streams/{id}/gifts/{sessionId}) and the creator's
+        // earnings are written server-side by gift-verify / the webhook (idempotent).
         showToast(`${data.giftEmoji} Gift sent!`);
         triggerFly(data.giftEmoji, data.giftType);
       }).catch(() => {});
