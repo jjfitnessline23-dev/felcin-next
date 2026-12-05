@@ -156,7 +156,8 @@ async function getMyAccount(uid: string): Promise<string> {
     const out: Record<string, any> = {};
     const name = m.displayName ?? m.name ?? m.username;
     if (name) out.name = name;
-    if (m.email) out.email = m.email;
+    const email = m.email || (await app.auth().getUser(uid).catch(() => null))?.email;
+    if (email) out.email = email;
     const creator = m.isCreator ?? m.creator ?? (m.role === "creator");
     if (creator != null) out.isCreator = !!creator;
     const verified = m.verified ?? m.isVerified ?? m.creatorBadge ?? m.badge;
@@ -209,13 +210,19 @@ async function lookupMember(input: { email?: string; uid?: string }): Promise<st
       const s = await db.doc(`users/${input.uid}`).get();
       if (s.exists) { data = s.data(); uid = input.uid; }
     } else if (input.email) {
+      // Emails are no longer stored on the root user doc — resolve via Firebase Auth.
       const email = String(input.email).trim();
-      for (const e of [email.toLowerCase(), email]) {
-        const q = await db.collection("users").where("email", "==", e).limit(1).get();
-        if (!q.empty) { data = q.docs[0].data(); uid = q.docs[0].id; break; }
+      const rec = await app.auth().getUserByEmail(email).catch(() => null);
+      if (rec) {
+        const s = await db.doc(`users/${rec.uid}`).get();
+        data = s.exists ? s.data() : {};
+        uid = rec.uid;
       }
     }
     if (!data) return JSON.stringify({ found: false });
+    if (!data.email && uid) {
+      data.email = (await app.auth().getUser(uid).catch(() => null))?.email ?? null;
+    }
     const cents = data.earnings?.amountUsd ?? data.earningsCents ?? data.balanceCents;
     const followers = data.followersCount ?? data.followers;
     return JSON.stringify({
@@ -385,7 +392,10 @@ export async function POST(req: NextRequest) {
   if (!isAdmin) {
     try {
       const rec = await getAdminApp()?.auth().getUser(uid);
-      isAdmin = ["johnjeannis@gmail.com", "jjfitnessline23@gmail.com"].includes((rec?.email || "").toLowerCase());
+      // Email-based admin only counts for a VERIFIED email — otherwise anyone could
+      // sign up with an unverified email/password account using the admin address.
+      isAdmin = rec?.emailVerified === true &&
+        ["johnjeannis@gmail.com", "jjfitnessline23@gmail.com"].includes((rec?.email || "").toLowerCase());
     } catch { /* ignore */ }
   }
   if (!isAdmin) return NextResponse.json({ error: "This assistant is for admins only." }, { status: 403 });
