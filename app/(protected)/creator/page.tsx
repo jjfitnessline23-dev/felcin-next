@@ -4,7 +4,7 @@ import { useState, useRef, useCallback, useEffect, useLayoutEffect } from "react
 import { uploadToCloudinary } from "@/lib/cloudinary";
 import { Capacitor } from "@capacitor/core";
 import { useRouter, useSearchParams } from "next/navigation";
-import { collection, addDoc, setDoc, serverTimestamp, Timestamp, getDocs, getDoc, doc, limit, query } from "@/lib/db";
+import { collection, addDoc, setDoc, deleteDoc, serverTimestamp, Timestamp, getDocs, getDoc, doc, limit, query, where } from "@/lib/db";
 import { ref, uploadBytesResumable, getDownloadURL } from "firebase/storage";
 import { db, storage } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth";
@@ -81,7 +81,7 @@ export default function CreatorPage() {
   const [collabSearch, setCollabSearch] = useState("");
   const [collabResults, setCollabResults] = useState<CollabUser[]>([]);
   const [showCollabSearch, setShowCollabSearch] = useState(false);
-  const [allUsers, setAllUsers] = useState<CollabUser[] | null>(null);
+  const publishingRef = useRef(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const openMediaPickerRef = useRef<(() => void) | undefined>(undefined);
   const [ready, setReady] = useState(false);
@@ -93,24 +93,40 @@ export default function CreatorPage() {
     setReady(true);
   }, []);
 
+  // Collab search: server-side prefix queries (same `users` collection the Explore
+  // people search uses) — on the lowercase-enforced `username`, plus displayName in a
+  // few case variants — instead of downloading the first 200 users and filtering.
   useEffect(() => {
-    if (!collabSearch.trim()) { setCollabResults([]); return; }
+    const term = collabSearch.trim().replace(/^@/, "");
+    if (!term) { setCollabResults([]); return; }
+    let cancelled = false;
     const load = async () => {
-      let users = allUsers;
-      if (!users) {
-        const snap = await getDocs(query(collection(db, "users"), limit(200)));
-        users = snap.docs.map((d) => {
+      const END = "";
+      const lower = term.toLowerCase();
+      const cap = term.charAt(0).toUpperCase() + term.slice(1).toLowerCase();
+      const nameVariants = Array.from(new Set([term, lower, cap]));
+      try {
+        const snaps = await Promise.all([
+          getDocs(query(collection(db, "users"), where("username", ">=", lower), where("username", "<=", lower + END), limit(20))),
+          ...nameVariants.map((v) => getDocs(query(collection(db, "users"), where("displayName", ">=", v), where("displayName", "<=", v + END), limit(20)))),
+        ]);
+        if (cancelled) return;
+        const seen = new Set<string>();
+        const out: CollabUser[] = [];
+        snaps.forEach((s) => s.docs.forEach((d) => {
+          if (d.id === user?.uid || seen.has(d.id)) return;
+          seen.add(d.id);
           const data = d.data();
-          return { uid: d.id, displayName: data.displayName || data.username || "", photoURL: data.photoURL || "" };
-        }).filter((u) => u.uid !== user?.uid);
-        setAllUsers(users);
+          out.push({ uid: d.id, displayName: data.displayName || data.username || "", photoURL: data.photoURL || "" });
+        }));
+        setCollabResults(out.slice(0, 6));
+      } catch {
+        if (!cancelled) setCollabResults([]);
       }
-      const q = collabSearch.toLowerCase();
-      setCollabResults(users.filter((u) => u.displayName.toLowerCase().includes(q)).slice(0, 6));
     };
     const t = setTimeout(load, 250);
-    return () => clearTimeout(t);
-  }, [collabSearch, allUsers, user?.uid]);
+    return () => { cancelled = true; clearTimeout(t); };
+  }, [collabSearch, user?.uid]);
 
   const handleFile = useCallback(async (f: File) => {
     if (f.size > 500 * 1024 * 1024) { setStatus({ msg: "File too large — max 500MB", type: "error" }); return; }
@@ -210,7 +226,10 @@ export default function CreatorPage() {
   };
 
   const publish = async () => {
-    if (!user) return;
+    // Ref guard: state updates are async, so a fast double-tap could otherwise slip
+    // past `publishing` and create the post twice.
+    if (!user || publishingRef.current) return;
+    publishingRef.current = true;
     setPublishing(true); setStatus(null);
     try {
       // Nudity gate — block disallowed media before it ever becomes a post/reel/story.
@@ -221,6 +240,7 @@ export default function CreatorPage() {
         } catch (e) {
           if (e instanceof NudityBlockedError) {
             setStatus({ msg: e.message, type: "error" });
+            publishingRef.current = false;
             setPublishing(false);
             return;
           }
@@ -286,15 +306,26 @@ export default function CreatorPage() {
         createdAt: serverTimestamp(),
       });
       if (gatePpvMedia) {
-        await setDoc(doc(db, "users", user.uid, "ppvMedia", postRef.id), {
-          mediaUrl, contentType, mimeType, createdAt: serverTimestamp(),
-        }).catch(() => {});
+        // The gated media URL MUST be stored — otherwise the post is a paywall with
+        // nothing behind it. On failure, remove the just-created post and surface it.
+        try {
+          await setDoc(doc(db, "users", user.uid, "ppvMedia", postRef.id), {
+            mediaUrl, contentType, mimeType, createdAt: serverTimestamp(),
+          });
+        } catch (e) {
+          await deleteDoc(doc(db, col, postRef.id)).catch(() => {});
+          throw new Error("Couldn't save your pay-per-view media. Please try again.", { cause: e });
+        }
       }
       setStatus({ msg: scheduledAt ? "Scheduled!" : mode === "story" ? "Story shared!" : mode === "reel" ? "Reel shared!" : "Posted!", type: "success" });
+      // Stay in the "publishing" state until we navigate away so the button can't
+      // be tapped again and create a duplicate.
       setTimeout(() => router.push(mode === "story" ? "/stories" : "/"), 900);
+      return;
     } catch (err: unknown) {
       setStatus({ msg: (err as Error).message || "Failed. Try again.", type: "error" });
     }
+    publishingRef.current = false;
     setPublishing(false);
   };
 
