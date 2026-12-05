@@ -1,4 +1,6 @@
 export const dynamic = "force-dynamic";
+// Up to 1000 creators x (Firestore + Stripe calls) — use the full function window.
+export const maxDuration = 300;
 import { NextRequest, NextResponse } from "next/server";
 import { timingSafeEqual } from "crypto";
 import Stripe from "stripe";
@@ -33,7 +35,7 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   // Accept EITHER the manual PAYOUT_SECRET or Vercel Cron's CRON_SECRET. Endpoint is
-  // closed if neither is configured. (Payout is idempotent per month via monthlyViews.paid.)
+  // closed if neither is configured. (Payout is idempotent per month: claimed in a transaction, Stripe idempotency key.)
   const payoutSecret = process.env.PAYOUT_SECRET;
   const cronSecret = process.env.CRON_SECRET;
   if (!payoutSecret && !cronSecret) {
@@ -107,35 +109,65 @@ export async function POST(req: NextRequest) {
       continue;
     }
 
+    const mvRef = db.doc(`users/${uid}/monthlyViews/${month}`);
     try {
-      // Transfer from platform balance to creator's Express account
-      const transfer = await stripe.transfers.create({
-        amount: payoutCents,
-        currency: "usd",
-        destination: stripeAccountId,
-        metadata: { month, viewCount: String(views), creatorUid: uid, type: "creator_fund" },
+      // 1) Claim the month BEFORE moving money. Only one run can flip it to "paying";
+      //    the amount is frozen in the claim so a retry re-sends identical params.
+      const claim = await db.runTransaction(async (tx) => {
+        const s = await tx.get(mvRef);
+        const d = s.data() ?? {};
+        if (d.paid === true) return { state: "already_paid" as const };
+        if (d.payoutStatus === "paying") {
+          return { state: "resume" as const, amount: Number(d.payoutCents) || payoutCents, views: Number(d.payoutViews) || views };
+        }
+        tx.set(mvRef, {
+          payoutStatus: "paying", payoutCents, payoutViews: views,
+          payoutClaimedAt: admin.firestore.FieldValue.serverTimestamp(),
+        }, { merge: true });
+        return { state: "claimed" as const, amount: payoutCents, views };
       });
+      if (claim.state === "already_paid") { results.push({ uid, status: "already_paid" }); continue; }
 
-      // Record in earnings
-      await db.collection(`users/${uid}/earnings`).add({
+      // 2) Transfer. On a resumed claim (a previous run died mid-way) first look for a
+      //    transfer that already went out — Stripe idempotency keys only last 24h.
+      let transfer: Stripe.Transfer | undefined;
+      if (claim.state === "resume") {
+        const recent = await stripe.transfers.list({ destination: stripeAccountId, limit: 100 });
+        transfer = recent.data.find((t) => t.metadata?.type === "creator_fund" && t.metadata?.month === month && t.metadata?.creatorUid === uid);
+      }
+      if (!transfer) {
+        transfer = await stripe.transfers.create({
+          amount: claim.amount,
+          currency: "usd",
+          destination: stripeAccountId,
+          metadata: { month, viewCount: String(claim.views), creatorUid: uid, type: "creator_fund" },
+        }, { idempotencyKey: `creator-fund-${uid}-${month}` });
+      }
+
+      // 3) Record + mark paid. Deterministic earnings id → re-running never duplicates.
+      await db.doc(`users/${uid}/earnings/creator-fund-${month}`).set({
         type: "views",
         month,
-        views,
-        amountUsd: payoutCents,
+        views: claim.views,
+        amountUsd: claim.amount,
         stripeTransferId: transfer.id,
         timestamp: admin.firestore.FieldValue.serverTimestamp(),
-      });
+      }, { merge: true });
+      await mvRef.set({
+        paid: true, payoutStatus: "paid", stripeTransferId: transfer.id,
+        paidAt: admin.firestore.FieldValue.serverTimestamp(),
+      }, { merge: true });
 
-      // Mark month as paid
-      await db.doc(`users/${uid}/monthlyViews/${month}`).update({ paid: true, paidAt: admin.firestore.FieldValue.serverTimestamp() });
-
-      results.push({ uid, status: "paid", payout: payoutCents });
+      results.push({ uid, status: claim.state === "resume" ? "paid_resumed" : "paid", payout: claim.amount });
     } catch (e: unknown) {
-      results.push({ uid, status: `error: ${(e as Error).message}` });
+      // Leave the "paying" claim in place: the next run resumes it safely (idempotency
+      // key + transfer lookup) instead of double-paying.
+      console.error(`[creator-fund-payout] ${uid} ${month}`, e);
+      results.push({ uid, status: "error" });
     }
   }
 
-  const payable = results.filter((r) => r.status === "paid" || r.status === "would_pay");
+  const payable = results.filter((r) => r.status === "paid" || r.status === "paid_resumed" || r.status === "would_pay");
   const totalCents = payable.reduce((sum, r) => sum + (r.payout ?? 0), 0);
   return NextResponse.json({
     month,
