@@ -124,13 +124,24 @@ service cloud.firestore {
     // ── User profile field policy ──
     // Written ONLY by the Admin SDK (ban/moderation, follow counts, view counts,
     // Stripe-verified entitlements, payout account). Clients may never set them.
-    // 'email' is private: it lives in users/{uid}/settings/private, never on readable docs.
     function userServerFields() {
       return ['banned', 'banType', 'banUntil', 'violations', 'bioModerated',
               'followersCount', 'followingCount', 'totalViews', 'monthlyViews',
               'premium', 'premiumSubscriptionId',
               'badgeActive', 'badgeSubscriptionId', 'badgeLabel', 'badgeCancelAtPeriodEnd',
-              'verified', 'stripeAccountId', 'role', 'admin', 'isAdmin', 'email'];
+              'verified', 'stripeAccountId', 'role', 'admin', 'isAdmin'];
+    }
+
+    // 'email' is private: current builds write it only to users/{uid}/settings/private.
+    // TEMPORARY compatibility for already-installed native builds, whose onboarding still
+    // writes the caller's own email onto users/{uid} and public/profile: allow it only
+    // if it is empty or equals the signed-in user's own email. The hourly
+    // /api/cron/strip-public-emails job moves any such value to settings/private and
+    // deletes it. Remove once the updated native builds are the minimum version.
+    function emailWriteOk() {
+      return !changedKeys().hasAny(['email'])
+          || request.resource.data.get('email', '') == ''
+          || request.resource.data.get('email', '') == request.auth.token.get('email', '');
     }
 
     // Free, self-selectable emoji badges (profile-settings). Paid badge ids
@@ -235,6 +246,7 @@ service cloud.firestore {
         (request.auth.uid == userId
          && !request.resource.data.keys().hasAny(userServerFields())
          && badgeWriteOk()
+         && emailWriteOk()
          && (!('referredBy' in request.resource.data)
              || (request.resource.data.referredBy is string && request.resource.data.referredBy != userId)))
       );
@@ -244,7 +256,8 @@ service cloud.firestore {
         (request.auth.uid == userId
          && !changedKeys().hasAny(userServerFields())
          && !changedKeys().hasAny(['referredBy'])
-         && badgeWriteOk())
+         && badgeWriteOk()
+         && emailWriteOk())
       );
       // Account deletion runs server-side (/api/delete-account, Admin SDK).
       allow delete: if isAdmin();
@@ -257,7 +270,8 @@ service cloud.firestore {
           isAdmin() ||
           (request.auth.uid == userId
            && !changedKeys().hasAny(userServerFields())
-           && badgeWriteOk())
+           && badgeWriteOk()
+           && emailWriteOk())
         );
         allow delete: if isAdmin();
       }

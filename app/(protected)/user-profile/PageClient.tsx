@@ -152,11 +152,12 @@ export default function UserProfilePage() {
     // loading thousands of posts for popular accounts
     Promise.all([
       getDocs(query(collection(db, "posts"), where("authorId", "==", uid), orderBy("createdAt", "desc"), limit(100))),
-      getDocs(query(collection(db, "posts"), where("collabUid", "==", uid), orderBy("createdAt", "desc"), limit(50))),
+      // Collab posts are secondary: if that query fails (e.g. index still building), still show authored posts.
+      getDocs(query(collection(db, "posts"), where("collabUid", "==", uid), orderBy("createdAt", "desc"), limit(50))).catch(() => null),
     ]).then(([authorSnap, collabSnap]) => {
       const seen = new Set<string>();
       const all: Post[] = [];
-      [...authorSnap.docs, ...collabSnap.docs].forEach((d) => {
+      [...authorSnap.docs, ...(collabSnap?.docs ?? [])].forEach((d) => {
         if (!seen.has(d.id)) { seen.add(d.id); all.push({ id: d.id, ...(d.data() as Omit<Post, "id">) }); }
       });
       setPosts(all.filter((p) => p.mediaUrl && !p.isStory && (p as { status?: string }).status !== "scheduled").sort((a, b) => ((b as any).createdAt?.seconds ?? 0) - ((a as any).createdAt?.seconds ?? 0)));

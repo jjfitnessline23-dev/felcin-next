@@ -29,7 +29,10 @@ export default function GhostSessionPage() {
   useEffect(() => {
     if (!user || !id) return;
     // ppvUnlocks/{uid} is written server-side by ppv-verify / the Stripe webhook.
-    getDoc(doc(db, "ghostWorkouts", id, "ppvUnlocks", user.uid)).then((snap) => { if (snap.exists()) setUnlocked(true); }).catch(() => {});
+    // Older ppv-verify builds wrote purchases/{uid} instead, so honour either record.
+    for (const sub of ["ppvUnlocks", "purchases"]) {
+      getDoc(doc(db, "ghostWorkouts", id, sub, user.uid)).then((snap) => { if (snap.exists()) setUnlocked(true); }).catch(() => {});
+    }
   }, [user, id]);
 
   // Handle return from checkout

@@ -11,11 +11,12 @@ import { db, OWNER_UIDS } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth";
 import { sendNotification } from "@/lib/notify";
 import { recordView } from "@/lib/recordView";
+import { apiUrl, authHeaders } from "@/lib/authToken";
 import Link from "next/link";
 
 interface Post {
   authorId: string; authorName?: string; authorPhoto?: string;
-  caption?: string; text?: string; mediaUrl?: string;
+  caption?: string; text?: string; mediaUrl?: string; ppvPrice?: number;
   contentType?: string; mimeType?: string;
   maxViews?: number | null; viewCount?: number;
   likes?: number; likedBy?: string[]; comments?: number; shareCount?: number;
@@ -139,7 +140,8 @@ function CommentRow({
 export default function PageClient() {
   const searchParams = useSearchParams();
   const postId = searchParams.get("postId") || "";
-  const isReel = searchParams.get("type") === "reel";
+  // `type=reel` (in-app links) or `col=reels` (PPV checkout redirect-back).
+  const isReel = searchParams.get("type") === "reel" || searchParams.get("col") === "reels";
   const col = isReel ? "reels" : "posts";
   const { user } = useAuth();
   const router = useRouter();
@@ -185,7 +187,8 @@ export default function PageClient() {
       // Missing / deleted / content-less post → show a clear not-found state (no comment box).
       if (!snap.exists()) { setNotFound(true); return; }
       const p = snap.data() as Post;
-      if (!p.mediaUrl && !p.caption && !p.text) { setNotFound(true); return; }
+      // PPV posts keep their media off the public doc, so an empty mediaUrl is expected there.
+      if (!p.mediaUrl && !p.caption && !p.text && !p.ppvPrice) { setNotFound(true); return; }
       setPost(p);
       setLikeCount(typeof p.likes === "number" ? p.likes : 0);
       setShareCount(typeof p.shareCount === "number" ? p.shareCount : 0);
@@ -258,6 +261,31 @@ export default function PageClient() {
   // this loader and revert a like the user just made.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [postId, col, isReel, router, user?.uid]);
+
+  // PPV: on the Checkout redirect-back (?ppv_session_id=…) confirm the purchase, then
+  // load the gated media (users/{author}/ppvMedia/{postId}) that rules let only the
+  // author or an unlocked buyer read.
+  const ppvAuthorId = post?.ppvPrice ? post.authorId : null;
+  useEffect(() => {
+    if (!ppvAuthorId || !user?.uid || !postId) return;
+    let cancelled = false;
+    const loadMedia = () => getDoc(doc(db, "users", ppvAuthorId, "ppvMedia", postId))
+      .then((s) => {
+        const url = s.exists() ? (s.data().mediaUrl as string | undefined) : undefined;
+        if (!cancelled && url) setPost((p) => (p ? { ...p, mediaUrl: url } : p));
+      })
+      .catch(() => {});
+    const sessionId = searchParams.get("ppv_session_id");
+    if (sessionId && ppvAuthorId !== user.uid) {
+      authHeaders()
+        .then((headers) => fetch(apiUrl(`/api/ppv-verify?session_id=${encodeURIComponent(sessionId)}`), { headers }))
+        .catch(() => {})
+        .finally(loadMedia);
+    } else {
+      loadMedia();
+    }
+    return () => { cancelled = true; };
+  }, [ppvAuthorId, postId, user?.uid, searchParams]);
 
   useEffect(() => {
     if (!user || !postId) return;
